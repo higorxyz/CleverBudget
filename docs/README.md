@@ -12,7 +12,7 @@ Bem-vindo à documentação técnica do CleverBudget! Esta pasta contém guias e
 - **[Autenticação](./AUTHENTICATION.md)** - Sistema de autenticação JWT
 
 ### 🔧 Serviços Externos
-- **[Serviços e Dependências](./EXTERNAL_SERVICES.md)** - Cloudinary, Brevo, QuestPDF, CsvHelper e outros
+- **[Serviços e Dependências](./EXTERNAL_SERVICES.md)** - Neon, Render, Brevo, Cloudinary, QuestPDF (todos gratuitos)
 
 ### 📡 API Reference
 - **[Endpoints](./ENDPOINTS.md)** - Lista completa de endpoints disponíveis
@@ -29,8 +29,9 @@ Bem-vindo à documentação técnica do CleverBudget! Esta pasta contém guias e
 - **[Contribuindo](./CONTRIBUTING.md)** - Como contribuir com o projeto
 
 ### 🚢 Deploy
-- **[Deploy](./DEPLOYMENT.md)** - Instruções de deploy (Railway, Docker, etc)
-- **[Variáveis de Ambiente](./ENVIRONMENT_VARIABLES.md)** - Configurações necessárias
+- **[Deploy](./DEPLOYMENT.md)** - Render + Neon, 100% no plano gratuito; backups e Docker
+- **[Migração Railway → Render + Neon](./MIGRATION_RAILWAY_TO_NEON.md)** - Passo a passo sem perda de dados
+- **[Variáveis de Ambiente](./ENVIRONMENT_VARIABLES.md)** - Todas as configurações
 
 ## 🆘 Precisa de Ajuda?
 
@@ -40,5 +41,5 @@ Bem-vindo à documentação técnica do CleverBudget! Esta pasta contém guias e
 
 ---
 
-**Última atualização:** Novembro 2025  
-**Versão da API:** 2.0 (v2 padrão, v1 disponível para compatibilidade)
+**Última atualização:** Novembro 2026  
+**Versão da API:** 2.0

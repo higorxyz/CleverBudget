@@ -1,135 +1,88 @@
-# ⚙️ Variáveis de Ambiente - CleverBudget
+# 🔧 Variáveis de Ambiente
 
-## Visão geral
+Toda configuração pode vir de `appsettings*.json`, de variáveis de ambiente ou do arquivo `.env` (só em desenvolvimento). Em variáveis de ambiente, `__` (dois sublinhados) separa as seções: `JwtSettings__SecretKey` ↔ `JwtSettings:SecretKey`.
 
-A API lê configurações a partir de `appsettings.json`, variáveis de ambiente (`EnvironmentVariables`) e, em desenvolvimento, do arquivo `.env` carregado via [DotNetEnv](https://github.com/tonerdo/dotnet-env). Valores definidos nas variáveis de ambiente sempre têm prioridade.
+Modelo pronto: [`.env.example`](../.env.example).
 
-## Como configurar
+## Obrigatórias em produção
 
-### Desenvolvimento local
+| Variável | Descrição |
+|----------|-----------|
+| `DATABASE_URL` | Connection string do PostgreSQL. Aceita URL (`postgresql://user:senha@host/db?sslmode=require`) ou formato Npgsql (`Host=...;Database=...`). Tem prioridade sobre `ConnectionStrings__DefaultConnection`. Alternativa: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`. |
+| `JwtSettings__SecretKey` | Chave HMAC dos tokens, **mínimo 32 caracteres**. Gerada automaticamente pelo `render.yaml`. Em desenvolvimento, se vazia, usa uma chave aleatória por execução. |
 
-1. Crie um arquivo `.env` na raiz do repositório (mesmo nível do `.sln`).
-2. Use a conexão SQLite padrão ou aponte para outro arquivo/local.
-3. Defina apenas os valores necessários; a maioria das integrações é opcional.
+Sem qualquer uma delas, a API não inicia e informa o motivo no log.
 
-Exemplo de `.env`:
-```bash
-# Banco (SQLite)
-ConnectionStrings__DefaultConnection=Data Source=cleverbudget.db
+## Segurança e acesso
 
-# JWT
-JwtSettings__SecretKey=development-key-with-at-least-32-characters
-JwtSettings__Issuer=CleverBudget
-JwtSettings__Audience=CleverBudgetUsers
+| Variável | Padrão | Descrição |
+|----------|--------|-----------|
+| `Admin__Emails` | — | E-mails (separados por vírgula) que recebem o papel `Admin`. Só administradores acessam `/api/v2/backups`. O papel é concedido no startup e no login. |
+| `Cors__AllowedOrigins` | — | Origens permitidas (separadas por vírgula). Vazio libera qualquer origem, o que é aceitável porque a API usa token Bearer, não cookies. |
+| `JwtSettings__ExpirationMinutes` | `15` | Validade do token de acesso. |
+| `JwtSettings__RefreshTokenDays` | `30` | Validade da sessão (refresh token), renovada a cada uso. |
+| `Admin__DatabaseSizeLimitMb` | `512` | Limite de armazenamento exibido no painel admin (Neon Free). |
+| `JwtSettings__Issuer` / `JwtSettings__Audience` | `CleverBudget` / `CleverBudgetUsers` | Emissor e público do token. |
+| `RateLimiting__Enabled` | `true` | Liga/desliga o limite de requisições. |
+| `RateLimiting__GlobalPermitPerMinute` | `100` | Requisições por minuto, por IP. |
+| `RateLimiting__AuthPermitLimit` | `10` | Tentativas de login/registro por IP na janela abaixo. |
+| `RateLimiting__AuthWindowMinutes` | `15` | Janela do limite de autenticação. |
+| `ForwardedHeaders__ForwardLimit` | `1` | Quantos proxies confiar no `X-Forwarded-For`, para identificar o IP real atrás do proxy do Render. |
+| `Swagger__Enabled` | `true` | Exibe a documentação Swagger na raiz. |
 
-# Serviços opcionais
-# Cloudinary__CloudName=...
-# Cloudinary__ApiKey=...
-# Cloudinary__ApiSecret=...
-# Brevo__ApiKey=...
-# Brevo__FromEmail=...
-# Brevo__FromName=...
+Independentemente do rate limit, cada conta é bloqueada por 15 minutos após 5 senhas erradas seguidas.
 
-# ASP.NET Core
-ASPNETCORE_ENVIRONMENT=Development
-```
+## Banco de dados
 
-Se `JwtSettings__SecretKey` não for definido em desenvolvimento, a aplicação usa uma chave temporária logada como aviso. **Não use em produção.**
+| Variável | Padrão | Descrição |
+|----------|--------|-----------|
+| `ConnectionStrings__DefaultConnection` | localhost (Development) | Usada quando `DATABASE_URL` não está definida. |
+| `Database__MigrateOnStartup` | `true` | Aplica migrations pendentes ao iniciar. |
 
-### Produção (Railway / Docker / Azure / etc.)
+## E-mail (Brevo)
 
-- Configure as variáveis diretamente no provedor (Railway, Azure App Service, contêiner, etc.).
-- Para PostgreSQL no Railway, defina `DATABASE_URL` ou o conjunto `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`.
-- Opcionalmente, sobrescreva `ConnectionStrings__DefaultConnection` se preferir passar a connection string completa.
+Sem `Brevo__ApiKey`, nenhum e-mail é enviado e a API continua funcionando normalmente.
 
-Exemplo mínimo:
-```bash
-ASPNETCORE_ENVIRONMENT=Production
-JwtSettings__SecretKey=<chave forte com 32+ caracteres>
-JwtSettings__Issuer=CleverBudget
-JwtSettings__Audience=CleverBudgetUsers
-PORT=8080                   # Railway define automaticamente
-DATABASE_URL=postgresql://user:pass@host:5432/cleverbudget
+| Variável | Padrão | Descrição |
+|----------|--------|-----------|
+| `Brevo__ApiKey` | — | Chave da API (<https://app.brevo.com/settings/keys/api>). |
+| `Brevo__FromEmail` | `noreply@cleverbudget.com` | Remetente; precisa ser um remetente validado no Brevo. |
+| `Brevo__FromName` | `CleverBudget` | Nome do remetente. |
+| `Brevo__AppUrl` | — | URL do front-end. Os botões dos e-mails e os links de confirmação e redefinição de senha (`/confirm-email`, `/reset-password`) apontam para ela. Vazio: os links usam as páginas da própria API (`/account/...`) e os demais botões são ocultados. |
+| `Brevo__SupportEmail` | — | E-mail de suporte no rodapé. Vazio oculta a linha. |
 
-# Serviços opcionais
-Brevo__ApiKey=xkeysib-...
-Brevo__FromEmail=noreply@cleverbudget.com
-Brevo__FromName=CleverBudget
-Cloudinary__CloudName=...
-Cloudinary__ApiKey=...
-Cloudinary__ApiSecret=...
-DATAPROTECTION_KEYS_PATH=/app/DataProtection-Keys
-```
+## Cotações (multi-moeda)
 
-Em produção, o `Program.cs` também aceita `ConnectionStrings__DefaultConnection` (útil para SQL Server) e as variantes em caixa alta usadas por alguns provedores (`CLOUDINARY_CLOUD_NAME`, `BREVO__APIKEY`, etc.).
+| Variável | Padrão | Descrição |
+|----------|--------|-----------|
+| `ExchangeRates__BaseUrl` | `https://api.frankfurter.dev/v2/` | Provedor de cotações (Frankfurter: gratuito, sem chave). As cotações consultadas ficam guardadas no banco. |
 
-## Variáveis suportadas
+## Imagens (Cloudinary)
 
-### Banco de dados
+Sem as três credenciais, o upload de foto de perfil responde com erro amigável e o resto da API funciona.
 
-| Variável | Obrigatório | Default | Observações |
-|----------|-------------|---------|-------------|
-| `ConnectionStrings__DefaultConnection` | ✅ em dev | `Data Source=cleverbudget.db` | Usada para SQLite no desenvolvimento. Você pode apontar para um arquivo absoluto, ex: `Data Source=c:\\data\\cleverbudget.db`. |
-| `DATABASE_URL` | ✅ em produção (PostgreSQL) | — | Parseado automaticamente quando começa com `postgresql://`. |
-| `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` | Alternativa ao `DATABASE_URL` | — | Usados quando `DATABASE_URL` não estiver presente. |
+| Variável | Descrição |
+|----------|-----------|
+| `Cloudinary__CloudName` | Nome da conta. |
+| `Cloudinary__ApiKey` | Chave da API. |
+| `Cloudinary__ApiSecret` | Segredo da API. |
+| `Cloudinary__Moderation` | Opcional. Moderação automática (ex.: `aws_rek`). É um add-on com cota própria no Cloudinary; deixe vazio para não depender de recurso pago. |
 
-> A aplicação falha em `Production` se nenhum conjunto PostgreSQL válido for encontrado.
+## Backups em disco
 
-### JWT / autenticação
+O disco do Render Free é apagado a cada deploy. Mantenha desligado lá e use o workflow de backup (veja [DEPLOYMENT.md](./DEPLOYMENT.md#backups)).
 
-| Variável | Obrigatório | Default | Comentário |
-|----------|-------------|---------|------------|
-| `JwtSettings__SecretKey` | ✅ | (vazia) | Sem esse valor, a API cria uma chave temporária somente para desenvolvimento. |
-| `JwtSettings__Issuer` | ✅ | `CleverBudget` | Ajuste se precisar validar tokens de múltiplas origens. |
-| `JwtSettings__Audience` | ✅ | `CleverBudgetUsers` | Deve coincidir com o público consumidor dos tokens. |
-| `JwtSettings__ExpirationMinutes` | ❌ | `60` | Opcional. Use um número inteiro. |
+| Variável | Padrão | Descrição |
+|----------|--------|-----------|
+| `BackupSettings__EnableAutomaticBackups` | `false` | Gera snapshots periódicos em disco. |
+| `BackupSettings__RootPath` | `Backups` | Diretório dos snapshots. |
+| `BackupSettings__RetentionDays` | `7` | Dias de retenção. |
+| `BackupSettings__Interval` | `1.00:00:00` | Intervalo entre snapshots. |
+| `BackupSettings__RunOnStartup` | `false` | Gera um snapshot ao iniciar. |
 
-### Cloudinary (upload de fotos de perfil)
+## Plataforma
 
-| Variável | Obrigatório | Default | Comentário |
-|----------|-------------|---------|------------|
-| `Cloudinary__CloudName` | ❌ | — | Caso não seja informado, o upload é desabilitado e a API loga aviso. |
-| `Cloudinary__ApiKey` | ❌ | — | |
-| `Cloudinary__ApiSecret` | ❌ | — | |
-| `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | ❌ | — | Alternativas aceitas (maiúsculo, legado). |
-
-### Brevo (e-mails transactivos)
-
-| Variável | Obrigatório | Default | Comentário |
-|----------|-------------|---------|------------|
-| `Brevo__ApiKey` | ❌ | — | Sem esse valor, os e-mails são simplesmente ignorados e um aviso é registrado. |
-| `Brevo__FromEmail` | ❌ | `noreply@cleverbudget.com` | Configure para um remetente verificado. |
-| `Brevo__FromName` | ❌ | `CleverBudget` | |
-| `BREVO__APIKEY`, `BREVO__FROMEMAIL`, `BREVO__FROMNAME` | ❌ | — | Variantes aceitas. |
-
-### Backups automáticos
-
-| Variável | Obrigatório | Default (`appsettings`) | Comentário |
-|----------|-------------|-------------------------|------------|
-| `BackupSettings__EnableAutomaticBackups` | ❌ | `false` em dev / `true` em produção | Liga ou desliga o agendador hospedado. |
-| `BackupSettings__RootPath` | ❌ | `Backups` (relativo) / `/app/Backups` (produção) | Diretório onde os arquivos `.json.gz` serão salvos. Pode ser absoluto. |
-| `BackupSettings__RetentionDays` | ❌ | `7` dev / `14` prod | Remove arquivos mais antigos que `n` dias toda vez que um backup novo é salvo. |
-| `BackupSettings__Interval` | ❌ | `1.00:00:00` | Intervalo entre execuções automáticas (`d.hh:mm:ss`). |
-| `BackupSettings__RunOnStartup` | ❌ | `true` | Executa backup assim que o serviço inicia, útil para garantir snapshot inicial. |
-
-### ASP.NET Core e infraestrutura
-
-| Variável | Obrigatório | Default | Comentário |
-|----------|-------------|---------|------------|
-| `ASPNETCORE_ENVIRONMENT` | ❌ | `Production` | Use `Development` localmente para carregar `.env` e habilitar HTTPS/dev configs. |
-| `PORT` | ❌ | 5000/5001 | Railway e outros PaaS definem automaticamente; `Program.cs` reconfigura o host para escutar nessa porta. |
-| `ASPNETCORE_URLS` | ❌ | `http://localhost:5000;https://localhost:5001` | Útil para contêineres fora do Railway. |
-| `DATAPROTECTION_KEYS_PATH` | ❌ | `DataProtection-Keys` | Diretório onde as chaves de Data Protection serão persistidas. |
-
-## Boas práticas
-
-- Use [dotnet user-secrets](https://learn.microsoft.com/aspnet/core/security/app-secrets) se preferir evitar `.env` durante o desenvolvimento.
-- Mantenha `.env`, `*.Secrets.json` e outros arquivos sensíveis fora do Git (já presente no `.gitignore`).
-- Gire chaves periodicamente e aplique princípios de menor privilégio (ex.: usuário do banco com permissões limitadas).
-- Em produção, prefira gerenciadores de segredos do provedor (Azure Key Vault, AWS Parameter Store, Railway Variables, etc.).
-
-## Referências úteis
-
-- `CleverBudget.Api/Program.cs` — onde as variáveis são lidas e aplicadas.
-- `CleverBudget.Api/appsettings.json` — valores padrão para desenvolvimento.
-- `CleverBudget.Infrastructure/Services/*` — serviços que dependem das integrações opcionais.
+| Variável | Descrição |
+|----------|-----------|
+| `PORT` | Porta HTTP (definida pelo Render). Padrão da imagem: `8080`. |
+| `ASPNETCORE_ENVIRONMENT` | `Production` na imagem Docker; `Development` no `dotnet run` local. |

@@ -1,15 +1,16 @@
 # API Endpoints – CleverBudget
 
 ## Bases de URL
-- Desenvolvimento HTTP: `http://localhost:5220/api/v2`
-- Desenvolvimento HTTPS: `https://localhost:7035/api/v2`
-- Produção (Railway): `https://cleverbudget-production.up.railway.app/api/v2`
+- Desenvolvimento: `http://localhost:5220/api/v2`
+- Produção (Render): `https://cleverbudget-api.onrender.com/api/v2` (após ~15 min sem uso, a primeira requisição pode levar até 1 min)
 - Versão padrão: `v2`. Ajuste o segmento após `/api/` para acessar versões anteriores, se disponíveis.
 
 ## Convenções
 - Endpoints marcados com "Requer token" precisam do header `Authorization: Bearer <jwt>`.
 - Respostas paginadas usam `PagedResult<T>` com campos `items`, `page`, `pageSize`, `totalCount`, `totalPages`, `hasPreviousPage`, `hasNextPage`.
-- Datas aceitam `yyyy-MM-dd` ou ISO-8601.
+- Datas aceitam `yyyy-MM-dd` ou ISO-8601. Datas sem fuso são tratadas como UTC.
+- Erros de validação, 429 (rate limit) e 500 usam `application/problem+json` (RFC 7807).
+- Respostas de listagem/consulta enviam `ETag`; reenvie em `If-None-Match` para receber `304 Not Modified`.
 - Enums relevantes:
   - `TransactionType`: `1=Income`, `2=Expense`
   - `RecurrenceFrequency`: `1=Daily`, `2=Weekly`, `3=Monthly`, `4=Yearly`
@@ -27,25 +28,59 @@
     "lastName": "Lima",
     "email": "ana@example.com",
     "password": "SenhaForte123!",
-    "confirmPassword": "SenhaForte123!"
+    "confirmPassword": "SenhaForte123!",
+    "baseCurrency": "BRL"
   }
   ```
-- 200 OK:
+  `baseCurrency` é opcional (padrão `BRL`).
+- Envia o e-mail de boas-vindas com o link de confirmação.
+- 200 OK (`AuthResponseDto`):
   ```json
   {
-    "token": "<jwt>",
+    "token": "<jwt de acesso, 15 min>",
+    "expiresAt": "2026-11-02T18:45:27Z",
+    "refreshToken": "<token de sessão>",
+    "refreshTokenExpiresAt": "2026-12-02T18:30:27Z",
     "email": "ana@example.com",
     "firstName": "Ana",
     "lastName": "Lima",
-    "expiresAt": "2025-11-02T18:45:27Z"
+    "emailConfirmed": false
   }
   ```
-- 400 Bad Request: `{"message": "Senha fraca.", "errorCode": "AUTH_WEAK_PASSWORD"}`
+- 400 Bad Request com `message` e `errorCode` (ex.: `EMAIL_ALREADY_EXISTS`, `PasswordTooShort`, `UNSUPPORTED_CURRENCY`).
 
 ### POST `/login`
 - Requer `email` e `password`.
 - Retorna o mesmo `AuthResponseDto` acima.
-- 401 Unauthorized em credencial inválida (`errorCode` típico: `AUTH_INVALID_CREDENTIALS`).
+- 401 Unauthorized em credencial inválida (`errorCode: INVALID_CREDENTIALS`). A mensagem é a mesma para e-mail inexistente e senha errada.
+- 401 com `errorCode: ACCOUNT_LOCKED` após 5 senhas erradas seguidas (bloqueio de 15 minutos).
+- 429 Too Many Requests ao exceder 10 tentativas por IP em 15 minutos (vale para todo `/auth`); o header `Retry-After` indica quando tentar de novo.
+
+### POST `/refresh`
+- Corpo: `{"refreshToken": "..."}`. Troca por um novo par de tokens; **o refresh token antigo deixa de valer**.
+- Use quando o token de acesso expirar (401). A sessão dura 30 dias e é renovada a cada uso.
+- 401 `INVALID_REFRESH_TOKEN`: sessão expirada/revogada. 401 `REFRESH_TOKEN_REUSED`: um token antigo foi reapresentado; a sessão inteira é encerrada por segurança.
+
+### POST `/logout`
+- Corpo: `{"refreshToken": "..."}`. Encerra a sessão. 204.
+
+### POST `/forgot-password`
+- Corpo: `{"email": "..."}`. Se a conta existir, envia um link de redefinição válido por 2 horas. Sempre responde **202**.
+
+### POST `/reset-password`
+- Corpo: `{"email", "token", "newPassword", "confirmPassword"}`, com o `token` vindo do link.
+- 204 em sucesso. Encerra **todas** as sessões abertas, desbloqueia a conta e marca o e-mail como confirmado.
+- 400 `InvalidToken` se o link expirou ou já foi usado.
+
+### POST `/confirm-email`
+- Corpo: `{"userId", "token"}` (do link). 204 em sucesso.
+
+### POST `/resend-confirmation`
+- Requer token. Reenvia o e-mail de confirmação. 202.
+
+> **Links dos e-mails:** com `Brevo__AppUrl` definido, apontam para o front-end (`{AppUrl}/confirm-email?userId=&token=` e `{AppUrl}/reset-password?email=&token=`), que deve chamar os endpoints acima. Sem ele, apontam para páginas simples servidas pela própria API em `/account/confirm-email` e `/account/reset-password`.
+>
+> Contas com e-mail **não confirmado** não recebem alertas de orçamento nem exportações por e-mail.
 
 ---
 
@@ -61,6 +96,8 @@
     "lastName": "Lima",
     "email": "ana@example.com",
     "photoUrl": "https://res.cloudinary.com/...",
+    "emailConfirmed": true,
+    "baseCurrency": "BRL",
     "createdAt": "2024-05-10T14:12:00Z"
   }
   ```
@@ -71,7 +108,14 @@
 
 ### PUT `/password`
 - Corpo: `currentPassword`, `newPassword`, `confirmPassword`.
-- 200 OK em sucesso; 400 Bad Request retorna `message` e `errorCode` (por exemplo `AUTH_PASSWORD_MISMATCH`).
+- 200 OK em sucesso (encerra as sessões abertas em outros dispositivos); 400 Bad Request retorna `message` e `errorCode` (ex.: `PasswordMismatch` para senha atual errada).
+
+### PUT `/currency`
+- Corpo: `{"currency": "USD"}`. Troca a moeda principal.
+- Só é permitido enquanto a conta não tiver transações, recorrências, orçamentos ou metas (409 `BASE_CURRENCY_LOCKED`), porque os valores gravados não são reconvertidos.
+
+### DELETE `/`
+- Corpo: `{"password": "..."}`. **Exclui a conta e todos os dados** (direito de eliminação da LGPD). Irreversível. 204; 400 `INVALID_PASSWORD`.
 
 ### PUT `/photo` (legado)
 - Define uma URL já hospedada. Deve ser evitado; permanece por compatibilidade.
@@ -278,11 +322,17 @@
     "date": "2025-11-01"
   }
   ```
-- 201 Created com `TransactionResponseDto`.
-- 400 Bad Request se a categoria não for do usuário.
+- **Outra moeda:** inclua `"currency": "USD"`. O `amount` é o valor em dólar; a API converte para a moeda principal com a cotação do dia da transação. Para informar a cotação manualmente (ex.: a da fatura do cartão), envie também `"exchangeRate": 5.43`.
+- 201 Created com `TransactionResponseDto`, que traz `amount` (moeda principal), `currency`, `originalAmount` e `exchangeRate`.
+- 400 Bad Request se a categoria não for do usuário ou a moeda não for aceita; 503 se o provedor de cotações estiver fora do ar e nenhuma `exchangeRate` for informada.
 
 ### PUT `/{id}`
-- Campos opcionais (`amount`, `type`, `description`, `categoryId`, `date`).
+- Campos opcionais (`amount`, `type`, `description`, `categoryId`, `date`, `currency`, `exchangeRate`).
+- Mudar valor sem mudar moeda nem data mantém a cotação original; mudar moeda ou data busca a cotação de novo.
+
+### POST `/import`
+- `multipart/form-data` com `File` (CSV) e opções `HasHeader`, `Delimiter`, `UpsertExisting`, `CategoryFallbackKind`.
+- Colunas: `date,description,amount,type,category` e, opcionalmente, `currency`. Categorias inexistentes são criadas.
 
 ### DELETE `/{id}`
 - 204 em sucesso, 404 se não existir.
@@ -400,6 +450,52 @@
 
 ---
 
+## Previsão (`/api/v2/forecast`)
+
+### GET `/?months=3`
+- Requer token. `months` de 1 a 12, incluindo o mês atual.
+- Para cada mês e categoria:
+  - `committed`: ocorrências das transações recorrentes (datas exatas);
+  - `variable`: estimativa dos lançamentos avulsos, pela média ponderada dos últimos 6 meses (os recentes pesam mais), descontando o que veio das recorrentes;
+  - `actual`: só no mês atual, o que já foi lançado (a parte variável é proporcional aos dias restantes);
+  - `budget` e `projectedOverBudget`: quando há orçamento para a categoria no mês.
+- Totais por mês: `projectedIncome`, `projectedExpenses`, `projectedNet` e `cumulativeNet` (saldo acumulado).
+- `confidence`: `Baixa` (0–1 mês de histórico), `Média` (2–3) ou `Alta` (4+).
+
+---
+
+## Conquistas (`/api/v2/achievements`)
+
+### GET `/`
+- Requer token. Retorna `level`, `levelName`, `points`, `nextLevelName`, `pointsToNextLevel`, `levelProgressPercentage` e a lista `achievements`, cada uma com `current`, `target`, `progressPercentage`, `unlocked` e `unlockedAt`.
+- As conquistas são avaliadas a cada chamada. `newlyUnlocked` lista as que acabaram de ser desbloqueadas, para o app celebrar.
+- Níveis: Iniciante (0), Organizado (50), Planejador (150), Estrategista (300), Mestre das Finanças (450 pontos).
+- Uma conquista desbloqueada nunca é retirada, mesmo que os dados mudem.
+
+---
+
+## Moedas (`/api/v2/currencies`)
+
+### GET `/`
+- Requer token. Moedas aceitas (`code`, `name`, `symbol`). Fonte: Frankfurter; se o provedor estiver fora, usa uma lista padrão.
+
+### GET `/rate?from=USD&to=BRL&date=2026-11-13`
+- Requer token. Cotação de 1 `from` em `to` na data (padrão: hoje; datas futuras usam a mais recente). Útil para pré-visualizar a conversão.
+
+---
+
+## Administração (`/api/v2/admin`) — somente Admin
+
+- `GET /overview`: usuários (total, confirmados, novos em 7/30 dias, ativos em 30 dias, bloqueados), volume de dados, **tamanho do banco vs. limite do plano** (`Admin__DatabaseSizeLimitMb`, padrão 512 MB) e informações do servidor.
+- `GET /users?page=&pageSize=&search=`: contas com status e atividade (quantidade de transações, última atividade). **Nunca expõe valores financeiros.**
+- `POST /users/{id}/unlock`: desbloqueia uma conta bloqueada por tentativas de login.
+- `POST /users/{id}/revoke-sessions`: encerra todas as sessões da conta.
+- `POST /users/{id}/resend-confirmation`: reenvia o e-mail de confirmação.
+
+Contas comuns recebem 403.
+
+---
+
 ## Exportação (`/api/v2/export`)
 
 ### Parâmetros de consulta comuns
@@ -407,46 +503,32 @@ Todos os endpoints de exportação suportam parâmetros opcionais via o objeto `
 
 - `export.locale`: Cultura para formatação (ex.: "pt-BR", "en-US"). Padrão: "pt-BR"
 - `export.variant`: "Summary" ou "Detailed". Padrão: "Detailed"
-- `export.delivery`: Modo de entrega: "Download", "Email" ou "SignedLink". Padrão: "Download"
-- `export.email`: Endereço de email obrigatório para entrega por Email.
-- `export.currency`: Símbolo de moeda personalizado (ex.: "USD").
-- `export.cacheSeconds`: Duração do cache em segundos. Padrão: 300
+- `export.delivery`: `Download` (padrão) ou `Email`. Com `Email`, o arquivo vai como anexo para **o e-mail da conta autenticada**. Não é possível escolher outro destinatário, o que impede usar a API para enviar dados a terceiros.
+- `export.currency`: Símbolo de moeda personalizado. Padrão: o símbolo da moeda principal da conta (os valores exportados estão nela). O CSV de transações inclui também `Moeda`, `ValorOriginal` e `Cotacao`.
+- `export.cacheSeconds`: Duração do cache **privado** do navegador, em segundos. Padrão: 300. Proxies/CDNs nunca armazenam as exportações.
 
-Quando o modo de entrega não for "Download", a resposta será JSON contendo `mode`, `message`, `location` (se aplicável) e `expiresAt`.
+Com `Email`, a resposta é JSON com `mode` e `message`. Sem o Brevo configurado, retorna `422`.
 
 ### CSV
-- `GET /transactions/csv?startDate=&endDate=&export.locale=pt-BR&export.delivery=Download`
+- `GET /transactions/csv?startDate=&endDate=&export.locale=pt-BR`
 - `GET /categories/csv?export.variant=Summary`
-- `GET /goals/csv?month=&year=&export.delivery=Email&export.email=user@example.com`
+- `GET /goals/csv?month=&year=&export.delivery=Email`
 - Resposta para Download: arquivo `text/csv` gerado pelo CsvHelper com cabeçalhos em português.
-- Resposta para Email/SignedLink: JSON com detalhes da entrega.
 
 #### Exemplo de resposta para entrega por Email
 ```json
 {
   "mode": "Email",
-  "message": "Arquivo enviado por email.",
-  "location": null,
-  "expiresAt": "2025-11-08T15:30:00Z"
-}
-```
-
-#### Exemplo de resposta para SignedLink
-```json
-{
-  "mode": "SignedLink",
-  "message": "Disponível para download.",
-  "location": "exports/transacoes_20251108_153000.csv?token=abc123",
-  "expiresAt": "2025-11-08T15:35:00Z"
+  "message": "Arquivo enviado para o e-mail da sua conta."
 }
 ```
 
 ### PDF
 - `GET /transactions/pdf?startDate=&endDate=&export.locale=en-US&export.currency=USD`
 - `GET /financial-report/pdf?startDate=&endDate=&export.variant=Summary`
-- `GET /goals-report/pdf?month=&year=&export.delivery=SignedLink`
+- `GET /budgets/overview/pdf?year=&month=`
+- `GET /goals-report/pdf?month=&year=&export.delivery=Email`
 - Resposta para Download: `application/pdf` produzido pelo QuestPDF.
-- Resposta para Email/SignedLink: JSON similar aos exemplos acima.
 
 ---
 
@@ -455,9 +537,11 @@ Quando o modo de entrega não for "Download", a resposta será JSON contendo `mo
 - `GET /` — Lista backups disponíveis no diretório configurado. Retorna `fileName`, `sizeBytes` e `createdAt`.
 - `POST /?download=false` — Gera novo backup. Se `download=true`, faz o download imediato do arquivo compactado (`application/gzip`). Caso contrário, grava no disco e responde com `fileName` e `storedOnDisk` (sem expor o caminho físico).
 - `GET /{fileName}` — Download de um backup específico previamente gerado.
-- `POST /restore` — Recebe `multipart/form-data` com o arquivo `.json.gz` e restaura todo o snapshot do banco, incluindo contas de usuário e papéis.
+- `POST /restore` — Recebe `multipart/form-data` com o arquivo `.json.gz` e restaura todo o snapshot do banco, incluindo contas de usuário, papéis, classificação das categorias e histórico de insights. Snapshots da versão anterior (v2) continuam aceitos.
 
-> Todos os endpoints requerem autenticação JWT. Use contas com privilégios administrativos, já que a restauração faz um replace completo dos dados.
+> **Somente administradores** (papel `Admin`, concedido às contas em `Admin__Emails`). Os backups contêm os dados de todos os usuários e a restauração substitui o banco inteiro. Usuários comuns recebem `403`.
+>
+> No Render Free o disco é apagado a cada deploy: prefira `POST /?download=true` ou o workflow de backup do GitHub Actions ([DEPLOYMENT.md](./DEPLOYMENT.md#backups)).
 
 ---
 
@@ -484,15 +568,12 @@ Invoke-RestMethod -Method Get "https://localhost:7035/api/v2/transactions?page=1
 
 ---
 
-## Legacy v1
+## Health checks
 
-A versão v1 permanece acessível para integrações existentes e mantém o comportamento original sem versionamento segmentado.
+- `GET /health/live`: processo no ar (não consulta o banco). Usado pelo Render.
+- `GET /health/ready`: verifica a conexão com o PostgreSQL.
+- Ambos sem autenticação e fora do rate limit. Respondem `{"status":"Healthy","checks":[...]}`.
 
-- Base URL: `http(s)://<host>/api`
-- Principais características:
-  - `GET /api/budgets/summary` e `GET /api/budgets/current` continuam disponíveis.
-  - Alternar status de transações recorrentes é feito via `POST /api/recurringtransactions/{id}/toggle`.
-  - Não há cabeçalhos ETag ou tratamento condicional de cache.
-  - Rotas aceitam os mesmos payloads dos exemplos acima, exceto pelos ajustes mencionados.
+## Versionamento
 
-Planeje migrar para `/api/v2` para aproveitar os recursos mais recentes (versionamento explícito, rotas mais RESTful e respostas com ETag). Enquanto isso, utilize esta seção como referência de compatibilidade.
+Todos os endpoints estão na **v2** (`/api/v2/...`). A versão também pode ser informada pelo header `x-api-version` ou pela query `api-version`; sem nenhuma delas, assume-se a v2.

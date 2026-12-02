@@ -1,0 +1,28 @@
+# Nunca enviar segredos ou bancos locais para o contexto do build
+.env
+*.env
+.env.*
+!.env.example
+*.db
+*.db-shm
+*.db-wal
+
+# Artefatos de build e IDE
+**/bin/
+**/obj/
+**/TestResults/
+.vs/
+.vscode/
+.idea/
+*.user
+
+# Itens que não fazem parte da imagem
+.git/
+.github/
+docs/
+CleverBudget.Tests/
+Backups/
+DataProtection-Keys/
+logs/
+docker-compose.yml
+*.md

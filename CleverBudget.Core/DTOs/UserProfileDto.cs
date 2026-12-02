@@ -7,6 +7,8 @@ public class UserProfileDto
     public string LastName { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;
     public string? PhotoUrl { get; set; }
+    public bool EmailConfirmed { get; set; }
+    public string BaseCurrency { get; set; } = "BRL";
     public DateTime CreatedAt { get; set; }
 }
 

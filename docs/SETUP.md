@@ -1,41 +1,37 @@
-# 🚀 Guia de Configuração - CleverBudget API
+# 🚀 Guia de Configuração — Desenvolvimento Local
 
 ## Requisitos
 
-- **.NET SDK 9.0** ou superior ([download](https://dotnet.microsoft.com/download))
-- **Git** e um editor de sua preferência
-- **SQLite** já vem pelo provider do Entity Framework (nenhum servidor adicional necessário)
-- Opcional: Docker para empacotar a API
+- **.NET SDK 9.0** ([download](https://dotnet.microsoft.com/download/dotnet/9.0))
+- **Docker** (para o PostgreSQL local), ou qualquer PostgreSQL 15+ acessível
+- Git e um editor de sua preferência
 
-> Em desenvolvimento usamos SQLite por padrão. Para usar outro banco, ajuste `ConnectionStrings__DefaultConnection`.
+> O projeto usa **PostgreSQL em todos os ambientes** (local, CI e produção no Neon). Assim, o que funciona na sua máquina funciona em produção.
 
-## 1. Clonar e restaurar dependências
-
-```bash
-git clone https://github.com/higorxyz/CleverBudget.git
-cd CleverBudget
-dotnet restore
-```
-
-## 2. Configurar variáveis locais
-
-Crie um arquivo `.env` na raiz do repositório (mesmo nível do `.sln`):
+## 1. Clonar
 
 ```bash
-ConnectionStrings__DefaultConnection=Data Source=cleverbudget.db
-JwtSettings__SecretKey=development-secret-key-with-32-chars
-ASPNETCORE_ENVIRONMENT=Development
+git clone https://github.com/higorxyz/cleverbudget.git
+cd cleverbudget
 ```
 
-Adicione integrações opcionais conforme necessidade (`Cloudinary__*`, `Brevo__*`). Consulte `docs/ENVIRONMENT_VARIABLES.md` para a lista completa.
-
-## 3. Aplicar migrações (opcional)
-
-O `Program.cs` garante `db.Database.Migrate()` na inicialização. Execute manualmente se quiser validar antes:
+## 2. Subir o PostgreSQL local
 
 ```bash
-dotnet ef database update --project CleverBudget.Infrastructure --startup-project CleverBudget.Api
+docker compose up -d
 ```
+
+Isso sobe o Postgres 17 em `localhost:5432` (banco `cleverbudget`, usuário e senha `postgres`), que já é a connection string padrão de `appsettings.Development.json`. Os dados ficam num volume Docker e sobrevivem a `docker compose down`. Para apagar tudo: `docker compose down -v`.
+
+**Sem Docker?** Crie um banco gratuito no [Neon](https://neon.tech) (pode ser um *branch* de desenvolvimento) e defina `DATABASE_URL` no `.env`.
+
+## 3. Configurar o `.env` (opcional)
+
+```bash
+cp .env.example .env
+```
+
+Nada é obrigatório para rodar localmente. Sem JWT configurado, a API gera uma chave temporária a cada execução. Preencha `Brevo__*` e `Cloudinary__*` só se for testar e-mails e upload de fotos. Para testar os endpoints de backup, defina `Admin__Emails` com o e-mail da sua conta local.
 
 ## 4. Rodar a API
 
@@ -43,52 +39,48 @@ dotnet ef database update --project CleverBudget.Infrastructure --startup-projec
 dotnet run --project CleverBudget.Api
 ```
 
-Rotas padrão:
-- `http://localhost:5000`
-- `https://localhost:5001`
-- Swagger UI: `https://localhost:5001/swagger`
+As migrations são aplicadas automaticamente na inicialização.
 
-## 5. Executar testes
+- API e Swagger: <http://localhost:5220>
+- Health checks: <http://localhost:5220/health/live> e `/health/ready`
+
+Use `dotnet watch run --project CleverBudget.Api` para recarregar a API a cada alteração.
+
+## 5. Testes
 
 ```bash
 dotnet test
-# cobertura opcional
-dotnet test --collect:"XPlat Code Coverage"
 ```
 
-Relatórios ficam em `CleverBudget.Tests/TestResults`.
+Os testes não precisam de banco: usam EF InMemory e SQLite em memória. A compatibilidade das migrations com PostgreSQL é verificada no CI. Veja [TESTING.md](./TESTING.md).
 
-## Docker (opcional)
+## Migrations
 
 ```bash
-docker build -t cleverbudget-api .
-docker run -p 8080:8080 \
-  -e ASPNETCORE_ENVIRONMENT=Production \
-  -e JwtSettings__SecretKey="change-me" \
-  -e DATABASE_URL="postgresql://user:pass@host:5432/cleverbudget" \
-  cleverbudget-api
+# criar
+dotnet ef migrations add NomeDaMigracao --project CleverBudget.Infrastructure --startup-project CleverBudget.Api
+
+# aplicar manualmente (por padrão a API aplica sozinha ao iniciar)
+dotnet ef database update --project CleverBudget.Infrastructure --startup-project CleverBudget.Api
+
+# conferir se o modelo tem mudanças sem migration (o CI também verifica)
+dotnet ef migrations has-pending-model-changes --project CleverBudget.Infrastructure --startup-project CleverBudget.Api
 ```
 
-## Dicas úteis
-
-- `dotnet watch run --project CleverBudget.Api` para hot reload.
-- Logs estruturados ficam em `logs/cleverbudget-*.log` (Serilog).
-- Configure `Brevo__ApiKey` e `Cloudinary__*` apenas se for testar e-mails e upload de foto.
+Instale a ferramenta uma vez com `dotnet tool install --global dotnet-ef`. Sem `DATABASE_URL`, os comandos usam o Postgres do `docker-compose`.
 
 ## Erros comuns
 
 | Sintoma | Correção |
 |---------|----------|
-| `PostgreSQL é obrigatório em produção` | Defina `DATABASE_URL` ou o conjunto `PG*`. |
-| Falha ao gerar token | Garanta `JwtSettings__SecretKey` com 32+ caracteres. |
-| Upload de foto retorna 400 | Forneça credenciais Cloudinary válidas ou desative o recurso. |
+| `Banco de dados não configurado` | Rode `docker compose up -d` ou defina `DATABASE_URL`. |
+| `Failed to connect to 127.0.0.1:5432` | O container não está no ar: `docker compose ps`. |
+| `JwtSettings__SecretKey é obrigatória` | Só acontece com `ASPNETCORE_ENVIRONMENT=Production`. Defina uma chave com 32+ caracteres. |
+| `403` nos endpoints de backup | Sua conta não está em `Admin__Emails`. Adicione o e-mail e faça login de novo. |
+| `429 Too Many Requests` | Limite de requisições atingido. Em desenvolvimento os limites já são altos; ajuste `RateLimiting__*` se precisar. |
 
 ## E depois?
 
-1. Leia a [Arquitetura](./ARCHITECTURE.md) para entender as camadas.
-2. Revise [Autenticação](./AUTHENTICATION.md) e [ENVIRONMENT_VARIABLES](./ENVIRONMENT_VARIABLES.md).
-3. Use o [catálogo de endpoints](./ENDPOINTS.md) para testar via Swagger/Postman.
-
-## Ajuda
-
-Contribuições são bem-vindas. Abra issues ou PRs e consulte os demais arquivos de `/docs`.
+1. [Arquitetura](./ARCHITECTURE.md): como as camadas se organizam.
+2. [Autenticação](./AUTHENTICATION.md) e [Variáveis de ambiente](./ENVIRONMENT_VARIABLES.md).
+3. [Endpoints](./ENDPOINTS.md), para testar via Swagger/Postman.

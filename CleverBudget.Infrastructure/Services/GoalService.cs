@@ -13,10 +13,12 @@ namespace CleverBudget.Infrastructure.Services;
 public class GoalService : IGoalService
 {
     private readonly AppDbContext _context;
+    private readonly TimeProvider _timeProvider;
 
-    public GoalService(AppDbContext context)
+    public GoalService(AppDbContext context, TimeProvider timeProvider)
     {
         _context = context;
+        _timeProvider = timeProvider;
     }
 
     public async Task<PagedResult<GoalResponseDto>> GetPagedAsync(
@@ -172,7 +174,7 @@ public class GoalService : IGoalService
             TargetAmount = dto.TargetAmount,
             Month = dto.Month,
             Year = dto.Year,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _timeProvider.GetUtcNow().UtcDateTime
         };
 
         _context.Goals.Add(goal);
@@ -213,8 +215,8 @@ public class GoalService : IGoalService
 
     public async Task<IEnumerable<GoalStatusDto>> GetStatusAsync(string userId, int? month = null, int? year = null)
     {
-        var targetMonth = month ?? DateTime.UtcNow.Month;
-        var targetYear = year ?? DateTime.UtcNow.Year;
+        var targetMonth = month ?? _timeProvider.GetUtcNow().UtcDateTime.Month;
+        var targetYear = year ?? _timeProvider.GetUtcNow().UtcDateTime.Year;
 
         var goals = await _context.Goals
             .Include(g => g.Category)
@@ -263,7 +265,7 @@ public class GoalService : IGoalService
         var completed = new List<GoalInsightItemDto>();
 
         var riskThreshold = filter.RiskThresholdPercentage <= 0 ? 80m : filter.RiskThresholdPercentage;
-        var now = DateTime.UtcNow.Date;
+        var now = _timeProvider.GetUtcNow().UtcDateTime.Date;
 
         foreach (var snapshot in snapshots)
         {

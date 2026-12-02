@@ -7,6 +7,11 @@ public class AuthResponseDto
     public string FirstName { get; set; } = string.Empty;
     public string LastName { get; set; } = string.Empty;
     public DateTime ExpiresAt { get; set; }
+
+    /// <summary>Use em POST /auth/refresh para obter um novo token de acesso sem pedir a senha.</summary>
+    public string RefreshToken { get; set; } = string.Empty;
+    public DateTime RefreshTokenExpiresAt { get; set; }
+    public bool EmailConfirmed { get; set; }
 }
 
 public class AuthErrorResponse

@@ -173,7 +173,7 @@ public class CategoriesController : ControllerBase
         var success = await _categoryService.DeleteAsync(id, userId);
 
         if (!success)
-            return BadRequest(new { message = "Não é possível deletar: categoria padrão, não encontrada ou possui transações associadas." });
+            return BadRequest(new { message = "Não é possível deletar: categoria padrão, não encontrada ou em uso por transações, orçamentos, metas ou recorrências." });
 
         return NoContent();
     }

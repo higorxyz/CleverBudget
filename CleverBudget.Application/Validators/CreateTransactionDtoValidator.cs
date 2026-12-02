@@ -1,3 +1,4 @@
+using CleverBudget.Core.Money;
 using CleverBudget.Core.DTOs;
 using CleverBudget.Core.Enums;
 using FluentValidation;
@@ -8,6 +9,14 @@ public class CreateTransactionDtoValidator : AbstractValidator<CreateTransaction
 {
     public CreateTransactionDtoValidator()
     {
+        RuleFor(x => x.Currency)
+            .Must(c => c is null || Currencies.IsWellFormed(c))
+            .WithMessage("Moeda deve ser um código ISO 4217 de 3 letras (ex.: USD).");
+
+        RuleFor(x => x.ExchangeRate)
+            .GreaterThan(0).When(x => x.ExchangeRate.HasValue)
+            .WithMessage("A cotação informada deve ser maior que zero.");
+
         RuleFor(x => x.Amount)
             .GreaterThan(0).WithMessage("Valor deve ser maior que zero.")
             .LessThanOrEqualTo(1000000).WithMessage("Valor não pode ser maior que 1.000.000.");

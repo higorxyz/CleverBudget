@@ -30,7 +30,7 @@ public class ExportServiceTests : IDisposable
         _context = new AppDbContext(options);
 
         _budgetServiceMock = new Mock<IBudgetService>();
-        _exportService = new ExportService(_context, _budgetServiceMock.Object);
+        _exportService = new ExportService(_context, _budgetServiceMock.Object, TimeProvider.System);
 
         _testUserId = Guid.NewGuid().ToString();
         _testCategory = new Category

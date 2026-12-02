@@ -21,16 +21,18 @@ public class FinancialInsightService : IFinancialInsightService
         WriteIndented = false
     };
 
-    public FinancialInsightService(AppDbContext context, ILogger<FinancialInsightService> logger)
-        : this(context, logger, NullRealtimeNotifier.Instance)
-    {
-    }
+    private readonly TimeProvider _timeProvider;
 
-    public FinancialInsightService(AppDbContext context, ILogger<FinancialInsightService> logger, IRealtimeNotifier realtimeNotifier)
+    public FinancialInsightService(
+        AppDbContext context,
+        ILogger<FinancialInsightService> logger,
+        IRealtimeNotifier realtimeNotifier,
+        TimeProvider timeProvider)
     {
         _context = context;
         _logger = logger;
-        _realtimeNotifier = realtimeNotifier ?? NullRealtimeNotifier.Instance;
+        _realtimeNotifier = realtimeNotifier;
+        _timeProvider = timeProvider;
     }
 
     public async Task<IReadOnlyList<FinancialInsightDto>> GenerateInsightsAsync(
@@ -38,7 +40,7 @@ public class FinancialInsightService : IFinancialInsightService
         FinancialInsightFilter filter,
         CancellationToken cancellationToken = default)
     {
-        var normalizedEndDate = NormalizeDate(filter.EndDate) ?? DateTime.UtcNow.Date;
+        var normalizedEndDate = NormalizeDate(filter.EndDate) ?? _timeProvider.GetUtcNow().UtcDateTime.Date;
         var normalizedStartDate = NormalizeDate(filter.StartDate) ?? normalizedEndDate.AddMonths(-3).AddDays(1 - normalizedEndDate.Day);
 
         if (normalizedEndDate.Kind == DateTimeKind.Unspecified)
@@ -116,7 +118,7 @@ public class FinancialInsightService : IFinancialInsightService
         int days,
         CancellationToken cancellationToken = default)
     {
-        var since = DateTime.UtcNow.AddDays(-Math.Max(1, days));
+        var since = _timeProvider.GetUtcNow().UtcDateTime.AddDays(-Math.Max(1, days));
 
         var records = await _context.FinancialInsights
             .AsNoTracking()
@@ -144,7 +146,7 @@ public class FinancialInsightService : IFinancialInsightService
             : date;
     }
 
-    private static IEnumerable<FinancialInsightDto> DetectCategoryOverspendInsights(
+    private IEnumerable<FinancialInsightDto> DetectCategoryOverspendInsights(
         IReadOnlyCollection<Transaction> transactions,
         DateTime currentPeriodStart,
         DateTime currentPeriodEnd)
@@ -227,7 +229,7 @@ public class FinancialInsightService : IFinancialInsightService
                 Recommendation = recommendation,
                 ImpactAmount = decimal.Round(delta, 2),
                 BenchmarkAmount = decimal.Round(historical.Average, 2),
-                GeneratedAt = DateTime.UtcNow,
+                GeneratedAt = _timeProvider.GetUtcNow().UtcDateTime,
                 DataPoints = new[]
                 {
                     new InsightDataPointDto
@@ -243,7 +245,7 @@ public class FinancialInsightService : IFinancialInsightService
         return insights;
     }
 
-    private static IEnumerable<FinancialInsightDto> DetectBurnRateInsight(
+    private IEnumerable<FinancialInsightDto> DetectBurnRateInsight(
         IReadOnlyCollection<Transaction> transactions,
         DateTime currentPeriodStart,
         DateTime currentPeriodEnd)
@@ -306,7 +308,7 @@ public class FinancialInsightService : IFinancialInsightService
             Recommendation = recommendation,
             ImpactAmount = decimal.Round(projectedExpenses - (decimal)historicalAverage, 2),
             BenchmarkAmount = decimal.Round((decimal)historicalAverage, 2),
-            GeneratedAt = DateTime.UtcNow,
+            GeneratedAt = _timeProvider.GetUtcNow().UtcDateTime,
             DataPoints = new[]
             {
                 new InsightDataPointDto
@@ -326,7 +328,7 @@ public class FinancialInsightService : IFinancialInsightService
         return new[] { insight };
     }
 
-    private static IEnumerable<FinancialInsightDto> DetectBudgetRiskInsights(
+    private IEnumerable<FinancialInsightDto> DetectBudgetRiskInsights(
         IReadOnlyCollection<Transaction> transactions,
         IReadOnlyCollection<Budget> budgets,
         DateTime currentPeriodStart,
@@ -396,7 +398,7 @@ public class FinancialInsightService : IFinancialInsightService
                 Recommendation = recommendation,
                 ImpactAmount = decimal.Round(delta, 2),
                 BenchmarkAmount = decimal.Round(expectedSpend, 2),
-                GeneratedAt = DateTime.UtcNow,
+                GeneratedAt = _timeProvider.GetUtcNow().UtcDateTime,
                 DataPoints = new[]
                 {
                     new InsightDataPointDto
@@ -417,7 +419,7 @@ public class FinancialInsightService : IFinancialInsightService
         return insights;
     }
 
-    private static IEnumerable<FinancialInsightDto> DetectIncomeChangeInsights(
+    private IEnumerable<FinancialInsightDto> DetectIncomeChangeInsights(
         IReadOnlyCollection<Transaction> transactions,
         DateTime currentPeriodStart,
         DateTime currentPeriodEnd)
@@ -481,7 +483,7 @@ public class FinancialInsightService : IFinancialInsightService
             Recommendation = recommendation,
             ImpactAmount = decimal.Round(Math.Abs((decimal)currentIncome - (decimal)historicalAverage), 2),
             BenchmarkAmount = decimal.Round((decimal)historicalAverage, 2),
-            GeneratedAt = DateTime.UtcNow,
+            GeneratedAt = _timeProvider.GetUtcNow().UtcDateTime,
             DataPoints = new[]
             {
                 new InsightDataPointDto
@@ -525,7 +527,7 @@ public class FinancialInsightService : IFinancialInsightService
 
         try
         {
-            var now = DateTime.UtcNow;
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
             var retentionThreshold = now.AddDays(-HistoryRetentionDays);
             var normalizedStart = NormalizeDate(filter.StartDate);
             var normalizedEnd = NormalizeDate(filter.EndDate);

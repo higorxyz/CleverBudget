@@ -1,61 +1,77 @@
-using System.Linq;
+using CleverBudget.Tests.TestDoubles;
+using CleverBudget.Core.Interfaces;
 using CleverBudget.Infrastructure.Data;
 using CleverBudget.Infrastructure.Services;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Moq;
 
 namespace CleverBudget.Tests.Integration;
 
+/// <summary>
+/// Sobe a API real em memória, trocando o PostgreSQL por EF InMemory e desligando
+/// integrações externas e serviços em background.
+/// </summary>
 public class CustomWebApplicationFactory : WebApplicationFactory<Program>
 {
+    public const string AdminEmail = "admin@cleverbudget.test";
+
     private readonly string _databaseName = $"CleverBudgetTests_{Guid.NewGuid()}";
+
+    public Mock<IEmailService> EmailServiceMock { get; } = new();
+
+    public FakeExchangeRateService ExchangeRates { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Test");
 
+        builder.UseSetting("JwtSettings:SecretKey", "integration-tests-secret-key-with-at-least-32-chars");
+        builder.UseSetting("Database:MigrateOnStartup", "false");
+        builder.UseSetting("RateLimiting:Enabled", "false");
+        builder.UseSetting("BackupSettings:EnableAutomaticBackups", "false");
+        builder.UseSetting("Admin:Emails", AdminEmail);
+
         builder.ConfigureServices(services =>
         {
-            var hostedServiceDescriptors = services
-                .Where(d => d.ServiceType == typeof(IHostedService)
-                    && d.ImplementationType != null
-                    && (d.ImplementationType == typeof(BudgetAlertService)
-                        || d.ImplementationType == typeof(RecurringTransactionGeneratorService)))
-                .ToList();
+            services.RemoveAll<IHostedService>();
 
-            foreach (var descriptor in hostedServiceDescriptors)
-            {
-                services.Remove(descriptor);
-            }
+            // EF Core 9 acumula a configuração do provider: é preciso remover a do Npgsql antes de usar InMemory.
+            services.RemoveAll<DbContextOptions<AppDbContext>>();
+            services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
+            services.AddDbContext<AppDbContext>(options => options.UseInMemoryDatabase(_databaseName));
 
-            var dbContextDescriptor = services.SingleOrDefault(
-                d => d.ServiceType == typeof(DbContextOptions<AppDbContext>));
+            EmailServiceMock
+                .Setup(e => e.SendWelcomeEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>()))
+                .ReturnsAsync(true);
+            services.RemoveAll<IEmailService>();
+            services.AddSingleton(EmailServiceMock.Object);
 
-            if (dbContextDescriptor != null)
-            {
-                services.Remove(dbContextDescriptor);
-            }
+            // Cotações falsas: os testes nunca chamam o provedor real.
+            services.RemoveAll<IExchangeRateService>();
+            services.AddSingleton<IExchangeRateService>(ExchangeRates);
 
-            var appDbContextDescriptor = services.SingleOrDefault(
-                d => d.ServiceType == typeof(AppDbContext));
-
-            if (appDbContextDescriptor != null)
-            {
-                services.Remove(appDbContextDescriptor);
-            }
-
-            services.AddDbContext<AppDbContext>(options =>
-            {
-                options.UseInMemoryDatabase(_databaseName);
-            });
-
-            var sp = services.BuildServiceProvider();
-            using var scope = sp.CreateScope();
-            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            db.Database.EnsureCreated();
+            // Tarefas em background rodam na hora: os testes conseguem ver os e-mails "enviados".
+            services.RemoveAll<IBackgroundJobQueue>();
+            services.AddSingleton<IBackgroundJobQueue>(sp => new InlineBackgroundJobQueue(sp.GetRequiredService<IServiceScopeFactory>()));
         });
+    }
+
+    private sealed class InlineBackgroundJobQueue : IBackgroundJobQueue
+    {
+        private readonly IServiceScopeFactory _scopeFactory;
+
+        public InlineBackgroundJobQueue(IServiceScopeFactory scopeFactory) => _scopeFactory = scopeFactory;
+
+        public void Enqueue(string description, Func<IServiceProvider, CancellationToken, Task> job)
+        {
+            using var scope = _scopeFactory.CreateScope();
+            job(scope.ServiceProvider, CancellationToken.None).GetAwaiter().GetResult();
+        }
     }
 }

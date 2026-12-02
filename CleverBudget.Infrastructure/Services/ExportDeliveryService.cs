@@ -1,7 +1,7 @@
-using System;
-using System.IO;
 using CleverBudget.Core.DTOs;
 using CleverBudget.Core.Interfaces;
+using CleverBudget.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
 namespace CleverBudget.Infrastructure.Services;
@@ -9,91 +9,75 @@ namespace CleverBudget.Infrastructure.Services;
 public class ExportDeliveryService : IExportDeliveryService
 {
     private readonly IEmailService _emailService;
+    private readonly AppDbContext _context;
     private readonly ILogger<ExportDeliveryService> _logger;
 
-    public ExportDeliveryService(IEmailService emailService, ILogger<ExportDeliveryService> logger)
+    public ExportDeliveryService(IEmailService emailService, AppDbContext context, ILogger<ExportDeliveryService> logger)
     {
         _emailService = emailService;
+        _context = context;
         _logger = logger;
     }
 
     public async Task<ExportDeliveryResultDto> DeliverAsync(string userId, string artifactName, byte[] payload, ExportRequestOptions options)
     {
-        if (options.DeliveryMode == ExportDeliveryMode.Download)
+        switch (options.DeliveryMode)
         {
-            return new ExportDeliveryResultDto
-            {
-                Delivered = false,
-                Mode = ExportDeliveryMode.Download,
-                Message = "Nenhuma entrega necessária; download direto será realizado."
-            };
-        }
-
-        if (options.DeliveryMode == ExportDeliveryMode.Email)
-        {
-            if (string.IsNullOrWhiteSpace(options.Email))
-            {
+            case ExportDeliveryMode.Download:
                 return new ExportDeliveryResultDto
                 {
                     Delivered = false,
+                    Mode = ExportDeliveryMode.Download,
+                    Message = "Nenhuma entrega necessária; download direto será realizado."
+                };
+
+            case ExportDeliveryMode.Email:
+                // O destinatário vem sempre do cadastro do próprio usuário, nunca do cliente.
+                var account = await _context.Users
+                    .Where(u => u.Id == userId)
+                    .Select(u => new { u.Email, u.EmailConfirmed })
+                    .FirstOrDefaultAsync();
+
+                if (string.IsNullOrWhiteSpace(account?.Email))
+                {
+                    return new ExportDeliveryResultDto
+                    {
+                        Delivered = false,
+                        Mode = ExportDeliveryMode.Email,
+                        Message = "A conta não possui e-mail cadastrado."
+                    };
+                }
+
+                if (!account.EmailConfirmed)
+                {
+                    return new ExportDeliveryResultDto
+                    {
+                        Delivered = false,
+                        Mode = ExportDeliveryMode.Email,
+                        Message = "Confirme seu e-mail para receber exportações por e-mail."
+                    };
+                }
+
+                var sent = await _emailService.SendExportEmailAsync(account.Email, artifactName, payload);
+                if (!sent)
+                {
+                    _logger.LogWarning("Falha ao enviar exportação {Artifact} por e-mail para o usuário {UserId}", artifactName, userId);
+                }
+
+                return new ExportDeliveryResultDto
+                {
+                    Delivered = sent,
                     Mode = ExportDeliveryMode.Email,
-                    Message = "Email do destinatário não informado."
+                    Message = sent ? "Arquivo enviado para o e-mail da sua conta." : "Falha ao enviar e-mail com o arquivo."
                 };
-            }
 
-            var subject = $"Seu arquivo {artifactName} está pronto";
-            var htmlContent = $"<p>Olá!</p><p>O arquivo <strong>{artifactName}</strong> solicitado foi gerado com sucesso.</p><p>Ele está anexado a este email.</p>";
-            var sent = await _emailService.SendEmailAsync(options.Email, subject, htmlContent, payload, artifactName);
-
-            return new ExportDeliveryResultDto
-            {
-                Delivered = sent,
-                Mode = ExportDeliveryMode.Email,
-                Message = sent ? "Arquivo enviado por email." : "Falha ao enviar email com o arquivo."
-            };
-        }
-
-        if (options.DeliveryMode == ExportDeliveryMode.SignedLink)
-        {
-            try
-            {
-                var root = Path.Combine(AppContext.BaseDirectory, "Backups", "Exports");
-                Directory.CreateDirectory(root);
-
-                var token = Guid.NewGuid().ToString("N");
-                var fileName = $"{Path.GetFileNameWithoutExtension(artifactName)}-{token}{Path.GetExtension(artifactName)}";
-                var fullPath = Path.Combine(root, fileName);
-
-                await File.WriteAllBytesAsync(fullPath, payload);
-
-                var location = $"exports/{fileName}";
-
-                return new ExportDeliveryResultDto
-                {
-                    Delivered = true,
-                    Mode = ExportDeliveryMode.SignedLink,
-                    Location = location,
-                    Message = "Arquivo disponível para download protegido."
-                };
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Erro ao gerar link assinado para {Artifact}", artifactName);
-
+            default:
                 return new ExportDeliveryResultDto
                 {
                     Delivered = false,
-                    Mode = ExportDeliveryMode.SignedLink,
-                    Message = "Falha ao gerar link assinado."
+                    Mode = options.DeliveryMode,
+                    Message = "Modo de entrega não suportado."
                 };
-            }
         }
-
-        return new ExportDeliveryResultDto
-        {
-            Delivered = false,
-            Mode = options.DeliveryMode,
-            Message = "Modo de entrega não suportado."
-        };
     }
 }

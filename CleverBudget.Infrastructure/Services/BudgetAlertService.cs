@@ -14,21 +14,27 @@ namespace CleverBudget.Infrastructure.Services;
 /// </summary>
 public class BudgetAlertService : BackgroundService
 {
-    private readonly IServiceProvider _serviceProvider;
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger<BudgetAlertService> _logger;
     private readonly TimeSpan _checkInterval = TimeSpan.FromHours(6);
 
     public BudgetAlertService(
-        IServiceProvider serviceProvider,
+        IServiceScopeFactory scopeFactory,
+        TimeProvider timeProvider,
         ILogger<BudgetAlertService> logger)
     {
-        _serviceProvider = serviceProvider;
+        _scopeFactory = scopeFactory;
+        _timeProvider = timeProvider;
         _logger = logger;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation("🔔 Serviço de alertas de orçamento iniciado");
+
+        // Pequeno atraso para não competir com as migrations/primeiras requisições ao acordar.
+        await Task.Delay(TimeSpan.FromSeconds(30), _timeProvider, stoppingToken);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -41,24 +47,25 @@ public class BudgetAlertService : BackgroundService
                 _logger.LogError(ex, "❌ Erro ao verificar alertas de orçamento");
             }
 
-            await Task.Delay(_checkInterval, stoppingToken);
+            await Task.Delay(_checkInterval, _timeProvider, stoppingToken);
         }
     }
 
-    private async Task CheckBudgetAlertsAsync()
+    internal async Task CheckBudgetAlertsAsync()
     {
-        using var scope = _serviceProvider.CreateScope();
+        await using var scope = _scopeFactory.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var emailService = scope.ServiceProvider.GetRequiredService<IEmailService>();
 
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         var currentMonth = now.Month;
         var currentYear = now.Year;
 
         var budgets = await context.Budgets
             .Include(b => b.Category)
             .Include(b => b.User)
-            .Where(b => b.Month == currentMonth && b.Year == currentYear)
+            // Só envia para endereços confirmados: evita mandar dados para um e-mail que não é do usuário.
+            .Where(b => b.Month == currentMonth && b.Year == currentYear && b.User.EmailConfirmed)
             .ToListAsync();
 
         foreach (var budget in budgets)
@@ -104,64 +111,36 @@ public class BudgetAlertService : BackgroundService
         }
     }
 
-    private async Task<decimal> GetSpentForBudgetAsync(Budget budget, AppDbContext context)
+    private static async Task<decimal> GetSpentForBudgetAsync(Budget budget, AppDbContext context)
     {
         var startDate = new DateTime(budget.Year, budget.Month, 1, 0, 0, 0, DateTimeKind.Utc);
-        var endDate = startDate.AddMonths(1).AddDays(-1);
+        var nextMonth = startDate.AddMonths(1);
 
         return await context.Transactions
-            .Where(t => 
-                t.UserId == budget.UserId && 
+            .Where(t =>
+                t.UserId == budget.UserId &&
                 t.CategoryId == budget.CategoryId &&
                 t.Type == TransactionType.Expense &&
-                t.Date >= startDate && 
-                t.Date <= endDate)
+                t.Date >= startDate &&
+                t.Date < nextMonth)
             .SumAsync(t => t.Amount);
     }
 
-    private async Task SendAlertEmailAsync(
-        Budget budget, 
-        decimal spent, 
-        decimal percentageUsed, 
+    private static Task SendAlertEmailAsync(
+        Budget budget,
+        decimal spent,
+        decimal percentageUsed,
         string alertLevel,
         IEmailService emailService)
     {
-        var subject = $"🚨 Alerta de Orçamento - {alertLevel} do limite atingido!";
-        
-        var statusEmoji = alertLevel switch
-        {
-            "100%" => "🔴",
-            "80%" => "🟠",
-            "50%" => "🟡",
-            _ => "⚠️"
-        };
-
-        var message = $@"
-            <h2>{statusEmoji} Alerta de Orçamento - {alertLevel}</h2>
-            
-            <p>Olá,</p>
-            
-            <p>Você atingiu <strong>{Math.Round(percentageUsed, 2)}%</strong> do seu orçamento para a categoria <strong>{budget.Category.Name}</strong>.</p>
-            
-            <h3>📊 Detalhes:</h3>
-            <ul>
-                <li><strong>Categoria:</strong> {budget.Category.Icon} {budget.Category.Name}</li>
-                <li><strong>Orçamento:</strong> R$ {budget.Amount:N2}</li>
-                <li><strong>Gasto até agora:</strong> R$ {spent:N2}</li>
-                <li><strong>Restante:</strong> R$ {(budget.Amount - spent):N2}</li>
-                <li><strong>Utilizado:</strong> {Math.Round(percentageUsed, 2)}%</li>
-            </ul>
-            
-            {(percentageUsed >= 100 
-                ? "<p style='color: red;'><strong>⚠️ Atenção: Você já ultrapassou o limite do orçamento!</strong></p>"
-                : percentageUsed >= 80
-                    ? "<p style='color: orange;'><strong>⚠️ Cuidado: Você está próximo do limite!</strong></p>"
-                    : "<p style='color: #DAA520;'>💡 Acompanhe seus gastos para não ultrapassar o orçamento.</p>"
-            )}
-            
-            <p>Continue acompanhando suas finanças no CleverBudget! 💼</p>
-        ";
-
-        await emailService.SendEmailAsync(budget.User.Email!, subject, message);
+        return emailService.SendBudgetAlertEmailAsync(
+            budget.User.Email!,
+            budget.Category.Name,
+            budget.Category.Icon,
+            budget.Amount,
+            spent,
+            percentageUsed,
+            alertLevel,
+            budget.User.BaseCurrency);
     }
 }

@@ -91,6 +91,48 @@ public class ProfileController : ControllerBase
     }
 
     /// <summary>
+    /// Trocar a moeda principal da conta. Só é permitido enquanto a conta não tiver transações,
+    /// recorrências, orçamentos ou metas (os valores já gravados não são reconvertidos).
+    /// </summary>
+    [HttpPut("currency")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> ChangeBaseCurrency([FromBody] ChangeBaseCurrencyDto dto)
+    {
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrEmpty(userId))
+            return Unauthorized();
+
+        var result = await _userProfileService.ChangeBaseCurrencyAsync(userId, dto.Currency);
+        if (result.Success)
+            return NoContent();
+
+        var body = new { message = result.ErrorMessage, errorCode = result.ErrorCode };
+        return result.ErrorCode == "BASE_CURRENCY_LOCKED" ? Conflict(body) : BadRequest(body);
+    }
+
+    /// <summary>
+    /// Excluir a própria conta e todos os dados (transações, categorias, orçamentos, metas...). Irreversível.
+    /// </summary>
+    [HttpDelete]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> DeleteAccount([FromBody] DeleteAccountDto dto)
+    {
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrEmpty(userId))
+            return Unauthorized();
+
+        var result = await _userProfileService.DeleteAccountAsync(userId, dto.Password);
+
+        if (!result.Success)
+            return BadRequest(new { message = result.ErrorMessage, errorCode = result.ErrorCode });
+
+        return NoContent();
+    }
+
+    /// <summary>
     /// Atualizar foto de perfil (URL) - DEPRECADO: Use UploadPhoto
     /// </summary>
     [HttpPut("photo")]

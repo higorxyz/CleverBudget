@@ -29,12 +29,13 @@ Este documento lista todas as possíveis mensagens de erro retornadas pela API, 
 |----------|-----------|---------------|
 | `"As senhas não conferem. Por favor, digite a mesma senha nos dois campos."` | `PASSWORD_MISMATCH` | Quando `password` ≠ `confirmPassword` |
 | `"Já existe uma conta com esse e-mail. Tente fazer login ou use outro e-mail."` | `EMAIL_ALREADY_EXISTS` | E-mail já cadastrado no sistema |
-| `"A senha deve ter no mínimo 6 caracteres."` | `PasswordTooShort` | Senha menor que o mínimo configurado |
+| `"A senha deve ter no mínimo 8 caracteres."` | `PasswordTooShort` | Senha menor que o mínimo configurado |
 | `"A senha deve conter pelo menos um caractere especial (!@#$%^&*)."` | `PasswordRequiresNonAlphanumeric` | Sem caracteres especiais |
 | `"A senha deve conter pelo menos um número (0-9)."` | `PasswordRequiresDigit` | Sem números |
 | `"A senha deve conter pelo menos uma letra maiúscula (A-Z)."` | `PasswordRequiresUpper` | Sem letras maiúsculas |
 | `"A senha deve conter pelo menos uma letra minúscula (a-z)."` | `PasswordRequiresLower` | Sem letras minúsculas |
 | `"O formato do e-mail é inválido. Por favor, digite um e-mail válido."` | `InvalidEmail` | Formato de e-mail inválido |
+| `"A moeda 'XYZ' não é suportada."` | `UNSUPPORTED_CURRENCY` | `baseCurrency` informada não é aceita |
 
 **Exemplo de Erro:**
 ```json
@@ -64,6 +65,7 @@ Este documento lista todas as possíveis mensagens de erro retornadas pela API, 
 | Mensagem | ErrorCode | Quando Ocorre |
 |----------|-----------|---------------|
 | `"E-mail ou senha incorretos. Verifique seus dados e tente novamente."` | `INVALID_CREDENTIALS` | E-mail não existe OU senha incorreta |
+| `"Muitas tentativas de login. Aguarde alguns minutos e tente novamente."` | `ACCOUNT_LOCKED` | 5 senhas erradas seguidas: conta bloqueada por 15 minutos |
 
 > **🔒 Nota de Segurança:** Por questões de segurança, a API **não** revela se o e-mail existe ou não. Sempre retorna a mesma mensagem genérica.
 
@@ -74,6 +76,21 @@ Este documento lista todas as possíveis mensagens de erro retornadas pela API, 
   "errorCode": "INVALID_CREDENTIALS"
 }
 ```
+
+---
+
+## 🔑 Sessão e recuperação de conta (`/api/v2/auth`)
+
+| Endpoint | Status | ErrorCode | Quando ocorre |
+|----------|--------|-----------|---------------|
+| `POST /refresh` | 401 | `INVALID_REFRESH_TOKEN` | Token desconhecido, expirado, revogado (logout, troca de senha) ou conta bloqueada |
+| `POST /refresh` | 401 | `REFRESH_TOKEN_REUSED` | Um token trocado há mais de 30 segundos foi reapresentado. Por segurança, **a sessão inteira é encerrada** e é preciso fazer login de novo. (Dentro de 30 s, caso típico de duas renovações simultâneas do app, o token só é recusado com `INVALID_REFRESH_TOKEN`) |
+| `POST /reset-password` | 400 | `InvalidToken` | Link expirado (2 horas), já usado ou adulterado: `"O link expirou ou já foi usado. Solicite um novo."` |
+| `POST /reset-password` | 400 | `PASSWORD_MISMATCH` / `Password*` | Confirmação diferente ou senha fora da política (mesmas mensagens do cadastro) |
+| `POST /confirm-email` | 400 | `InvalidToken` | Link inválido ou expirado (3 dias) |
+| `POST /resend-confirmation` | 400 | `EMAIL_ALREADY_CONFIRMED` | O e-mail já está confirmado |
+
+`POST /forgot-password` sempre responde **202**, exista ou não a conta, para não revelar quais e-mails estão cadastrados.
 
 ---
 
@@ -94,7 +111,7 @@ Este documento lista todas as possíveis mensagens de erro retornadas pela API, 
 |----------|-----------|---------------|
 | `"A nova senha e a confirmação não conferem. Por favor, digite a mesma senha nos dois campos."` | `PASSWORD_MISMATCH` | `newPassword` ≠ `confirmPassword` |
 | `"A senha atual está incorreta. Verifique e tente novamente."` | `PasswordMismatch` | Senha atual digitada errada |
-| `"A nova senha deve ter no mínimo 6 caracteres."` | `PasswordTooShort` | Nova senha muito curta |
+| `"A nova senha deve ter no mínimo 8 caracteres."` | `PasswordTooShort` | Nova senha muito curta |
 | `"A nova senha deve conter pelo menos um caractere especial (!@#$%^&*)."` | `PasswordRequiresNonAlphanumeric` | Sem caracteres especiais |
 | `"A nova senha deve conter pelo menos um número (0-9)."` | `PasswordRequiresDigit` | Sem números |
 | `"A nova senha deve conter pelo menos uma letra maiúscula (A-Z)."` | `PasswordRequiresUpper` | Sem maiúsculas |
@@ -107,6 +124,21 @@ Este documento lista todas as possíveis mensagens de erro retornadas pela API, 
   "errorCode": "PasswordMismatch"
 }
 ```
+
+---
+
+### **PUT /api/v2/profile/currency** - Trocar moeda principal
+
+| Status | ErrorCode | Quando ocorre |
+|--------|-----------|---------------|
+| 400 | `UNSUPPORTED_CURRENCY` | Moeda não aceita |
+| 409 | `BASE_CURRENCY_LOCKED` | A conta já tem transações, recorrências, orçamentos ou metas |
+
+### **DELETE /api/v2/profile** - Excluir conta
+
+| Status | ErrorCode | Quando ocorre |
+|--------|-----------|---------------|
+| 400 | `INVALID_PASSWORD` | Senha de confirmação incorreta. Nada é excluído |
 
 ---
 
@@ -129,7 +161,7 @@ Este documento lista todas as possíveis mensagens de erro retornadas pela API, 
 | `"Tipo de arquivo inválido. Use: JPG, PNG ou WebP"` | N/A | Content-Type inválido |
 | `"Extensão de arquivo inválida. Use: .jpg, .jpeg, .png ou .webp"` | N/A | Extensão não permitida |
 | `"Arquivo não é uma imagem válida"` | N/A | Magic bytes inválidos |
-| `"Imagem rejeitada: conteúdo impróprio detectado. Por favor, escolha outra imagem."` | N/A | **AWS Rekognition** detectou conteúdo impróprio |
+| `"Imagem rejeitada: conteúdo impróprio detectado. Por favor, escolha outra imagem."` | N/A | Moderação do Cloudinary detectou conteúdo impróprio (só com `Cloudinary__Moderation` configurado) |
 | `"Falha ao salvar URL da foto"` | N/A | Erro ao salvar no banco |
 
 **Conteúdo Bloqueado pela Moderação:**
@@ -169,7 +201,7 @@ Este documento lista todas as possíveis mensagens de erro retornadas pela API, 
 
 | Mensagem | Quando Ocorre |
 |----------|---------------|
-| `"Não é possível deletar: categoria padrão, não encontrada ou possui transações associadas."` | Categoria padrão OU tem transações vinculadas |
+| `"Não é possível deletar: categoria padrão, não encontrada ou em uso por transações, orçamentos, metas ou recorrências."` | Categoria padrão ou ainda referenciada |
 
 ---
 
@@ -182,6 +214,17 @@ Este documento lista todas as possíveis mensagens de erro retornadas pela API, 
 | Mensagem | Quando Ocorre |
 |----------|---------------|
 | `"Categoria inválida ou não pertence ao usuário."` | ID de categoria inválido ou pertence a outro usuário |
+
+---
+
+#### Transações em outra moeda (`currency`)
+
+| Status | ErrorCode | Quando ocorre | O que fazer |
+|--------|-----------|---------------|-------------|
+| 400 | `UNSUPPORTED_CURRENCY` | Moeda não aceita (veja `GET /api/v2/currencies`) | Use outra moeda |
+| 503 | `EXCHANGE_RATE_UNAVAILABLE` | Provedor de cotações fora do ar | Tente de novo (header `Retry-After`) ou informe `exchangeRate` manualmente |
+
+Esses erros usam o formato `application/problem+json`, com `errorCode` em `extensions`.
 
 ---
 
@@ -396,7 +439,7 @@ Content-Type: application/json
 **Response (400):**
 ```json
 {
-  "message": "A senha deve ter no mínimo 6 caracteres.",
+  "message": "A senha deve ter no mínimo 8 caracteres.",
   "errorCode": "PasswordTooShort"
 }
 ```
@@ -457,3 +500,17 @@ Se você encontrar alguma mensagem de erro não documentada aqui, por favor repo
 
 **Última atualização:** 02 de Novembro de 2025  
 **Versão da API:** 1.0
+
+---
+
+## 🌐 Erros globais
+
+| Status | Quando ocorre | Formato |
+|--------|---------------|---------|
+| 400 | Validação de campos (FluentValidation) | `application/problem+json` com `errors` por campo |
+| 401 | Token ausente, inválido ou expirado | Renove com `POST /auth/refresh` |
+| 403 | Endpoint de administrador (`/admin/*`, `/backups/*`) acessado por conta comum | — |
+| 422 | Exportação por e-mail sem Brevo configurado ou com e-mail não confirmado | `application/problem+json` |
+| 429 | Limite de requisições (10 tentativas de login/registro a cada 15 min por IP; 100 req/min no geral) | `application/problem+json` + header `Retry-After` |
+| 500 | Erro inesperado | `application/problem+json`, sem detalhes internos |
+| 503 | Cotação indisponível | `application/problem+json` + header `Retry-After` |

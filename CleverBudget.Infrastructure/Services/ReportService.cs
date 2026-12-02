@@ -18,30 +18,25 @@ public class ReportService : IReportService
     private readonly IRealtimeNotifier _realtimeNotifier;
     private static readonly CultureInfo PtCulture = CultureInfo.GetCultureInfo("pt-BR");
 
-    public ReportService(AppDbContext context)
-        : this(
-            context,
-            new BudgetService(context),
-            new FinancialInsightService(context, NullLogger<FinancialInsightService>.Instance),
-            NullRealtimeNotifier.Instance)
-    {
-    }
+    private readonly TimeProvider _timeProvider;
 
     public ReportService(
         AppDbContext context,
         IBudgetService budgetService,
         IFinancialInsightService financialInsightService,
-        IRealtimeNotifier realtimeNotifier)
+        IRealtimeNotifier realtimeNotifier,
+        TimeProvider timeProvider)
     {
         _context = context;
         _budgetService = budgetService;
         _financialInsightService = financialInsightService;
-        _realtimeNotifier = realtimeNotifier ?? NullRealtimeNotifier.Instance;
+        _realtimeNotifier = realtimeNotifier;
+        _timeProvider = timeProvider;
     }
 
     public async Task<SummaryReportDto> GetSummaryAsync(string userId, DateTime? startDate = null, DateTime? endDate = null)
     {
-        var end = endDate ?? DateTime.UtcNow;
+        var end = endDate ?? _timeProvider.GetUtcNow().UtcDateTime;
         var start = startDate ?? end.AddMonths(-1);
 
         if (start > end)
@@ -111,8 +106,8 @@ public class ReportService : IReportService
         DateTime? endDate = null, 
         bool expensesOnly = true)
     {
-        var start = startDate ?? DateTime.Now.AddMonths(-1);
-        var end = endDate ?? DateTime.Now;
+        var start = startDate ?? _timeProvider.GetUtcNow().UtcDateTime.AddMonths(-1);
+        var end = endDate ?? _timeProvider.GetUtcNow().UtcDateTime;
 
         var query = _context.Transactions
             .Include(t => t.Category)
@@ -152,7 +147,7 @@ public class ReportService : IReportService
     public async Task<IEnumerable<MonthlyReportDto>> GetMonthlyReportAsync(string userId, int periods = 12, ReportGroupBy groupBy = ReportGroupBy.Month)
     {
         periods = Math.Clamp(periods, 1, groupBy == ReportGroupBy.Week ? 52 : 36);
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         var periodStartBoundary = AlignToPeriodStart(now, groupBy).AddDays(groupBy == ReportGroupBy.Week ? -7 * (periods - 1) : 0);
 
         if (groupBy == ReportGroupBy.Month)
@@ -228,7 +223,7 @@ public class ReportService : IReportService
         int budgetTrendMonths = 6,
         int cashflowMonths = 6)
     {
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         var targetYear = year ?? now.Year;
         var targetMonth = month ?? now.Month;
 
@@ -266,7 +261,7 @@ public class ReportService : IReportService
 
         var dashboard = new DashboardOverviewDto
         {
-            GeneratedAt = DateTime.UtcNow,
+            GeneratedAt = _timeProvider.GetUtcNow().UtcDateTime,
             Summary = summary,
             Budget = budgetOverview,
             Insights = insights.Take(6).ToList(),

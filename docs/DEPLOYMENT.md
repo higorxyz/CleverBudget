@@ -1,448 +1,114 @@
-# 🚢 Guia de Deploy - CleverBudget
+# 🚢 Deploy — Render + Neon (100% gratuito)
 
-## 🎯 Ambientes
+A API roda no **Render** (plano Free, container Docker) com banco **PostgreSQL no Neon** (plano Free). Todas as integrações também têm plano gratuito:
 
-### Development (Local)
-- **URL:** `https://localhost:5001`
-- **Banco:** SQL Server LocalDB
-- **Configuração:** `appsettings.Development.json`
+| Peça | Serviço | Limite gratuito relevante |
+|------|---------|---------------------------|
+| API | Render Free | 512 MB RAM, 0,1 vCPU, 750 h/mês, **dorme após ~15 min sem tráfego** |
+| Banco | Neon Free | ~0,5 GB por projeto, compute suspenso quando ocioso (acorda em < 1 s) |
+| E-mails | Brevo Free | 300 e-mails/dia |
+| Imagens | Cloudinary Free | Créditos mensais suficientes para fotos de perfil |
+| PDF | QuestPDF Community | Gratuita para receita anual < US$ 1 mi |
+| CI / backups | GitHub Actions | Ilimitado em repositórios públicos; 2.000 min/mês em privados |
 
-### Production (Railway)
-- **URL:** `https://cleverbudget-production.up.railway.app`
-- **Banco:** PostgreSQL ou SQL Server na nuvem
-- **Configuração:** Variáveis de ambiente
+> Os limites mudam com o tempo. Confira as páginas de preço de cada serviço.
 
-## 🚂 Deploy no Railway
+Migrando do Railway? Siga [MIGRATION_RAILWAY_TO_NEON.md](./MIGRATION_RAILWAY_TO_NEON.md).
 
-### 1️⃣ Pré-requisitos
+---
 
-- Conta no [Railway](https://railway.app/)
-- Repositório Git (GitHub, GitLab, etc.)
-- Dockerfile no projeto (já incluído)
+## Primeiro deploy
 
-### 2️⃣ Configuração Inicial
+### 1. Banco no Neon
 
-#### Criar Novo Projeto
+1. <https://neon.tech> → **New Project** → região **AWS US East 1 (N. Virginia)**, a mesma do Render, para reduzir a latência.
+2. **Dashboard → Connect** → copie a connection string **sem pooling** (host sem `-pooler`).
 
-1. Acesse [Railway Dashboard](https://railway.app/dashboard)
-2. Clique em **New Project**
-3. Selecione **Deploy from GitHub repo**
-4. Escolha o repositório `CleverBudget`
+A API aceita a URL do jeito que o Neon entrega (`postgresql://...?sslmode=require&channel_binding=require`). Não é preciso converter.
 
-#### Adicionar Banco de Dados
+### 2. API no Render
 
-1. No projeto Railway, clique em **New**
-2. Selecione **Database** → **PostgreSQL** ou **SQL Server**
-3. Railway criará automaticamente o banco
-4. Copie a connection string gerada
+1. <https://render.com> → **New → Blueprint** → selecione o repositório.
+2. O Render lê o [`render.yaml`](../render.yaml) e pede as variáveis secretas. Veja a lista em [ENVIRONMENT_VARIABLES.md](./ENVIRONMENT_VARIABLES.md).
+3. `JwtSettings__SecretKey` é gerada automaticamente.
+4. No primeiro start, a API aplica as migrations no Neon e cria o papel `Admin`.
 
-### 3️⃣ Variáveis de Ambiente
-
-Adicione as seguintes variáveis no Railway:
+Verificação:
 
 ```bash
-# Database
-ConnectionStrings__DefaultConnection=Server=...;Database=...;User=...;Password=...;
-
-# JWT
-Jwt__Key=sua-chave-secreta-minimo-32-caracteres-aqui
-Jwt__Issuer=CleverBudgetAPI
-Jwt__Audience=CleverBudgetClient
-Jwt__ExpiryInMinutes=60
-
-# Cloudinary (Upload de Imagens)
-Cloudinary__CloudName=seu_cloud_name
-Cloudinary__ApiKey=sua_api_key
-Cloudinary__ApiSecret=seu_api_secret
-
-# Brevo (Email Service)
-Brevo__ApiKey=xkeysib-sua-api-key-do-brevo
-Brevo__FromEmail=noreply@cleverbudget.com
-Brevo__FromName=CleverBudget
-
-# ASP.NET Core
-ASPNETCORE_ENVIRONMENT=Production
-ASPNETCORE_URLS=http://0.0.0.0:8080
+curl https://cleverbudget-api.onrender.com/health/live    # processo no ar
+curl https://cleverbudget-api.onrender.com/health/ready   # banco acessível
 ```
 
-⚠️ **IMPORTANTE:** 
-- Use secrets/variáveis de ambiente, nunca hardcode
-- Gere uma chave JWT forte e única para produção
-- Ative 2FA nas contas de serviço (Cloudinary, Brevo)
+A documentação Swagger fica na raiz: `https://cleverbudget-api.onrender.com/`.
 
-#### Configuração do Brevo (Email Service)
+### 3. Deploys seguintes
 
-O CleverBudget utiliza **Brevo** (anteriormente Sendinblue) para envio de e-mails transacionais.
+`autoDeploy: true`: cada push na `main` gera um deploy novo. O CI (`.github/workflows/ci.yml`) roda testes, valida as migrations num PostgreSQL real e compila a imagem Docker.
 
-**Passos para configurar:**
+---
 
-1. **Criar conta gratuita:**
-   - Acesse [Brevo](https://www.brevo.com/)
-   - Crie uma conta (300 e-mails/dia gratuitos)
+## Como a aplicação lida com o plano gratuito
 
-2. **Obter API Key:**
-   - Acesse **SMTP & API** → **API Keys**
-   - Clique em **Generate a new API key**
-   - Copie a chave (formato: `xkeysib-...`)
-   - Configure a variável `Brevo__ApiKey`
+| Situação | Comportamento |
+|----------|---------------|
+| **API dormindo** | A primeira requisição após ~15 min ociosa leva de 30 a 60 s (cold start). As seguintes são normais. |
+| **Transações recorrentes** | Ao acordar, o gerador cria todas as ocorrências que deveriam ter sido geradas enquanto a API dormia (até 366 dias para trás). Nada se perde. |
+| **Alertas de orçamento** | Verificados ao acordar e a cada 6 h enquanto a API está no ar. |
+| **Disco efêmero** | Nada importante fica em disco. As chaves do Data Protection ficam no PostgreSQL e o backup automático em disco vem desligado. |
+| **Neon ocioso** | O compute suspende e acorda sozinho na primeira consulta, em menos de 1 s. |
+| **Configuração ausente** | A API **não sobe** sem `DATABASE_URL` ou sem `JwtSettings__SecretKey`. O log mostra exatamente o que falta, e o Render marca o deploy como falho. |
 
-3. **Configurar remetente:**
-   - Acesse **Senders**
-   - Adicione e verifique seu domínio/e-mail
-   - Use o e-mail verificado em `Brevo__FromEmail`
+### Evitar o cold start (opcional)
 
-4. **Variáveis obrigatórias:**
-   ```bash
-   Brevo__ApiKey=xkeysib-sua-api-key-aqui
-   Brevo__FromEmail=noreply@seudominio.com  # E-mail verificado
-   Brevo__FromName=CleverBudget              # Nome que aparece no e-mail
-   ```
+Um monitor gratuito chamando `/health/live` a cada 10 minutos mantém a API acordada. Uma instância 24/7 consome ~744 h, dentro das 750 h/mês. Opções sem custo: [UptimeRobot](https://uptimerobot.com) e [cron-job.org](https://cron-job.org).
 
-**Funcionalidades que usam e-mail:**
-- ✉️ Notificações de orçamento excedido
-- ✉️ Lembretes de metas financeiras
-- ✉️ Alertas de transações importantes
-- ✉️ Confirmação de alterações no perfil (futuro)
+O endpoint `/health/live` não consulta o banco, então o Neon continua podendo suspender.
 
-### 4️⃣ Configurar Dockerfile
+---
 
-O Dockerfile já está incluído no projeto:
+## Backups
 
-```dockerfile
-# Build Stage
-FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
-WORKDIR /app
+O plano gratuito do Neon guarda um histórico curto para restauração pontual. Para ter cópias fora da hospedagem, há duas opções gratuitas:
 
-# Copiar arquivos de projeto
-COPY CleverBudget.sln .
-COPY CleverBudget.Api/*.csproj ./CleverBudget.Api/
-COPY CleverBudget.Core/*.csproj ./CleverBudget.Core/
-COPY CleverBudget.Infrastructure/*.csproj ./CleverBudget.Infrastructure/
-COPY CleverBudget.Application/*.csproj ./CleverBudget.Application/
+### Workflow semanal (recomendado)
 
-# Restaurar dependências
-RUN dotnet restore
+[`.github/workflows/db-backup.yml`](../.github/workflows/db-backup.yml) roda toda segunda-feira. Ele faz `pg_dump` do Neon, **criptografa com AES-256** e guarda o arquivo como artefato do GitHub por 30 dias.
 
-# Copiar código-fonte
-COPY . .
+Para ativar, em **Settings → Secrets and variables → Actions**, crie:
 
-# Build e publicar
-WORKDIR /app/CleverBudget.Api
-RUN dotnet publish -c Release -o /app/publish
+- `NEON_DATABASE_URL`: connection string do Neon.
+- `BACKUP_PASSPHRASE`: senha longa. **Guarde-a fora do GitHub**: sem ela o backup não abre.
 
-# Runtime Stage
-FROM mcr.microsoft.com/dotnet/aspnet:9.0
-WORKDIR /app
-COPY --from=build /app/publish .
-
-# Expor porta
-EXPOSE 8080
-
-# Iniciar aplicação
-ENTRYPOINT ["dotnet", "CleverBudget.Api.dll"]
-```
-
-### 5️⃣ Deploy Automático
-
-Railway detecta automaticamente o Dockerfile e:
-
-1. ✅ Faz build da imagem Docker
-2. ✅ Executa migrations (se configurado)
-3. ✅ Inicia a aplicação
-4. ✅ Gera URL pública
-
-#### Migrations Automáticas
-
-Adicione em `Program.cs`:
-
-```csharp
-// Aplicar migrations automaticamente em produção
-if (app.Environment.IsProduction())
-{
-    using (var scope = app.Services.CreateScope())
-    {
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        db.Database.Migrate();  // Aplica migrations pendentes
-    }
-}
-```
-
-### 6️⃣ Configurar Domínio (Opcional)
-
-1. No Railway, vá em **Settings** → **Domains**
-2. Clique em **Generate Domain** (subdomínio gratuito)
-3. Ou adicione domínio customizado (ex: `api.cleverbudget.com`)
-
-### 7️⃣ Monitoramento
-
-Railway fornece:
-- **Logs em tempo real**
-- **Métricas de CPU/Memória**
-- **Build history**
-- **Restart automático** em caso de falha
-
-Acesse via Dashboard → Logs
-
-## 🐳 Deploy Manual com Docker
-
-### Build da Imagem
+Para restaurar:
 
 ```bash
-# Na raiz do projeto
+gpg --decrypt cleverbudget-AAAAMMDD.dump.gpg > cleverbudget.dump
+docker run --rm -i postgres:17-alpine pg_restore --no-owner --no-privileges --clean --if-exists -d "$DATABASE_URL" < cleverbudget.dump
+```
+
+### Endpoint da API (sob demanda)
+
+Contas listadas em `Admin__Emails` podem usar:
+
+- `POST /api/v2/backups?download=true`: baixa um snapshot `.json.gz` com todos os dados.
+- `POST /api/v2/backups/restore`: restaura um snapshot. **Substitui todo o banco.**
+
+---
+
+## Rodar a imagem Docker localmente
+
+```bash
+docker compose up -d                                    # PostgreSQL local
 docker build -t cleverbudget-api .
-```
-
-### Executar Localmente
-
-```bash
-docker run -p 8080:8080 \
-  -e ConnectionStrings__DefaultConnection="Server=host.docker.internal;..." \
-  -e Jwt__Key="sua-chave-aqui" \
-  -e ASPNETCORE_ENVIRONMENT=Production \
+docker run --rm -p 8080:8080 \
+  -e DATABASE_URL="postgres://postgres:postgres@host.docker.internal:5432/cleverbudget" \
+  -e JwtSettings__SecretKey="uma-chave-local-com-pelo-menos-32-caracteres" \
   cleverbudget-api
 ```
 
-### Push para Registry
+---
 
-```bash
-# Docker Hub
-docker tag cleverbudget-api seu-usuario/cleverbudget-api:latest
-docker push seu-usuario/cleverbudget-api:latest
+## Outras hospedagens
 
-# GitHub Container Registry
-docker tag cleverbudget-api ghcr.io/seu-usuario/cleverbudget-api:latest
-docker push ghcr.io/seu-usuario/cleverbudget-api:latest
-```
-
-## ☁️ Deploy em Outras Plataformas
-
-### Azure App Service
-
-```bash
-# 1. Criar Resource Group
-az group create --name CleverBudgetRG --location eastus
-
-# 2. Criar App Service Plan
-az appservice plan create --name CleverBudgetPlan --resource-group CleverBudgetRG --sku B1 --is-linux
-
-# 3. Criar Web App
-az webapp create --resource-group CleverBudgetRG --plan CleverBudgetPlan --name cleverbudget-api --runtime "DOTNET|9.0"
-
-# 4. Configurar variáveis
-az webapp config appsettings set --resource-group CleverBudgetRG --name cleverbudget-api --settings \
-  Jwt__Key="sua-chave" \
-  ConnectionStrings__DefaultConnection="..."
-
-# 5. Deploy
-az webapp deployment source config --name cleverbudget-api --resource-group CleverBudgetRG --repo-url https://github.com/seu-usuario/CleverBudget --branch main --manual-integration
-```
-
-### AWS Elastic Beanstalk
-
-```bash
-# 1. Instalar EB CLI
-pip install awsebcli
-
-# 2. Inicializar
-eb init -p "64bit Amazon Linux 2 v2.5.0 running .NET Core" cleverbudget-api
-
-# 3. Criar ambiente
-eb create cleverbudget-prod
-
-# 4. Configurar variáveis
-eb setenv Jwt__Key="sua-chave" ConnectionStrings__DefaultConnection="..."
-
-# 5. Deploy
-eb deploy
-```
-
-### Heroku
-
-```bash
-# 1. Login
-heroku login
-
-# 2. Criar app
-heroku create cleverbudget-api
-
-# 3. Adicionar PostgreSQL
-heroku addons:create heroku-postgresql:hobby-dev
-
-# 4. Configurar buildpack
-heroku buildpacks:set https://github.com/jincod/dotnetcore-buildpack
-
-# 5. Configurar variáveis
-heroku config:set Jwt__Key="sua-chave"
-
-# 6. Deploy
-git push heroku main
-```
-
-## 🔄 CI/CD com GitHub Actions
-
-### Criar `.github/workflows/deploy.yml`
-
-```yaml
-name: Deploy to Railway
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    
-    steps:
-    - uses: actions/checkout@v3
-    
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v3
-      with:
-        dotnet-version: 9.0.x
-        
-    - name: Restore dependencies
-      run: dotnet restore
-      
-    - name: Build
-      run: dotnet build --no-restore
-      
-    - name: Test
-      run: dotnet test --no-build --verbosity normal
-      
-  deploy:
-    needs: test
-    runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
-    
-    steps:
-    - uses: actions/checkout@v3
-    
-    - name: Deploy to Railway
-      uses: bervProject/railway-deploy@main
-      with:
-        railway_token: ${{ secrets.RAILWAY_TOKEN }}
-        service: cleverbudget-api
-```
-
-### Configurar Secrets no GitHub
-
-1. Vá em **Settings** → **Secrets and variables** → **Actions**
-2. Adicione:
-   - `RAILWAY_TOKEN` - Token de deploy do Railway
-
-## 📊 Monitoramento e Logs
-
-### Application Insights (Azure)
-
-```csharp
-// Program.cs
-builder.Services.AddApplicationInsightsTelemetry();
-```
-
-```bash
-# Variável de ambiente
-APPLICATIONINSIGHTS_CONNECTION_STRING=InstrumentationKey=...
-```
-
-### Serilog para Logs Estruturados
-
-```csharp
-// Já configurado em Program.cs
-Log.Information("Application starting up at {Time}", DateTime.UtcNow);
-```
-
-Logs salvos em:
-- Console (Railway)
-- Arquivo `logs/log-{Date}.txt`
-- Application Insights (se configurado)
-
-## 🔒 Checklist de Segurança
-
-Antes de fazer deploy em produção:
-
-- [ ] ✅ HTTPS habilitado (Railway fornece automaticamente)
-- [ ] ✅ Chave JWT forte e única
-- [ ] ✅ Variáveis de ambiente configuradas (não hardcoded)
-- [ ] ✅ CORS configurado corretamente
-- [ ] ✅ Rate limiting ativado (futuro)
-- [ ] ✅ Migrations aplicadas
-- [ ] ✅ Testes passando (354/354)
-- [ ] ✅ Logs estruturados configurados
-- [ ] ✅ Backup do banco configurado
-- [ ] ✅ Secrets rotacionados regularmente
-
-## 🚨 Troubleshooting
-
-### Erro: "Database connection failed"
-
-**Solução:**
-```bash
-# Verificar connection string
-echo $ConnectionStrings__DefaultConnection
-
-# Testar conexão
-dotnet ef database update --project CleverBudget.Infrastructure --startup-project CleverBudget.Api
-```
-
-### Erro: "Port 8080 already in use"
-
-**Solução:**
-```bash
-# Alterar porta em railway.toml
-[deploy]
-startCommand = "dotnet CleverBudget.Api.dll --urls http://0.0.0.0:8080"
-```
-
-### Migrations não aplicadas
-
-**Solução:**
-```bash
-# Aplicar manualmente
-dotnet ef database update --project CleverBudget.Infrastructure --startup-project CleverBudget.Api --connection "sua-connection-string-producao"
-```
-
-### Logs não aparecem
-
-**Solução:**
-```csharp
-// Adicionar em Program.cs
-app.Use(async (context, next) =>
-{
-    Console.WriteLine($"Request: {context.Request.Method} {context.Request.Path}");
-    await next();
-});
-```
-
-## 📈 Escalabilidade
-
-### Horizontal Scaling (Railway)
-
-1. Dashboard → Settings → **Replicas**
-2. Aumentar número de instâncias
-3. Railway adiciona load balancer automaticamente
-
-### Database Scaling
-
-- **Índices:** Já otimizados (ver [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md))
-- **Read Replicas:** Considerar para alta carga
-- **Connection Pooling:** Já configurado no EF Core
-
-### Caching (Futuro)
-
-```csharp
-// Redis para cache distribuído
-builder.Services.AddStackExchangeRedisCache(options =>
-{
-    options.Configuration = builder.Configuration["Redis:ConnectionString"];
-});
-```
-
-## 📚 Documentos Relacionados
-
-- [Variáveis de Ambiente](./ENVIRONMENT_VARIABLES.md)
-- [Database Schema](./DATABASE_SCHEMA.md)
-- [Segurança](./SECURITY.md)
-- [Arquitetura](./ARCHITECTURE.md)
+A imagem não depende do Render: lê a porta de `PORT` e o banco de `DATABASE_URL`. Funciona em Koyeb, Fly.io, Google Cloud Run ou numa VM própria (ex.: Oracle Cloud Always Free) com o mesmo conjunto de variáveis.

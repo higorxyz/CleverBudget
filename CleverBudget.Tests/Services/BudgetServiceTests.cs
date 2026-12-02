@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Time.Testing;
+using CleverBudget.Infrastructure.Notifications;
 using CleverBudget.Core.Common;
 using CleverBudget.Core.DTOs;
 using CleverBudget.Core.Entities;
@@ -11,6 +13,8 @@ namespace CleverBudget.Tests.Services;
 
 public class BudgetServiceTests : IDisposable
 {
+    // Relógio fixo no meio do mês: os cenários não podem depender do dia em que os testes rodam.
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 15, 12, 0, 0, TimeSpan.Zero));
     private readonly AppDbContext _context;
     private readonly BudgetService _service;
     private readonly string _testUserId;
@@ -23,7 +27,7 @@ public class BudgetServiceTests : IDisposable
             .Options;
         _context = new AppDbContext(options);
 
-        _service = new BudgetService(_context);
+        _service = new BudgetService(_context, NullRealtimeNotifier.Instance, _time);
 
         _testUserId = Guid.NewGuid().ToString();
         _testCategory = new Category
@@ -34,7 +38,7 @@ public class BudgetServiceTests : IDisposable
             Icon = "🍔",
             Color = "#FF6B6B",
             IsDefault = true,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
 
         _context.Categories.Add(_testCategory);
@@ -48,8 +52,8 @@ public class BudgetServiceTests : IDisposable
         {
             CategoryId = _testCategory.Id,
             Amount = 1000m,
-            Month = DateTime.UtcNow.Month,
-            Year = DateTime.UtcNow.Year
+            Month = _time.GetUtcNow().UtcDateTime.Month,
+            Year = _time.GetUtcNow().UtcDateTime.Year
         };
 
         var result = await _service.CreateAsync(dto, _testUserId);
@@ -71,8 +75,8 @@ public class BudgetServiceTests : IDisposable
         {
             CategoryId = 9999,
             Amount = 1000m,
-            Month = DateTime.UtcNow.Month,
-            Year = DateTime.UtcNow.Year
+            Month = _time.GetUtcNow().UtcDateTime.Month,
+            Year = _time.GetUtcNow().UtcDateTime.Year
         };
 
         var result = await _service.CreateAsync(dto, _testUserId);
@@ -88,7 +92,7 @@ public class BudgetServiceTests : IDisposable
             Id = 2,
             UserId = Guid.NewGuid().ToString(),
             Name = "Categoria Alheia",
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
         _context.Categories.Add(otherUserCategory);
         await _context.SaveChangesAsync();
@@ -97,8 +101,8 @@ public class BudgetServiceTests : IDisposable
         {
             CategoryId = otherUserCategory.Id,
             Amount = 1000m,
-            Month = DateTime.UtcNow.Month,
-            Year = DateTime.UtcNow.Year
+            Month = _time.GetUtcNow().UtcDateTime.Month,
+            Year = _time.GetUtcNow().UtcDateTime.Year
         };
 
         var result = await _service.CreateAsync(dto, _testUserId);
@@ -109,8 +113,8 @@ public class BudgetServiceTests : IDisposable
     [Fact]
     public async Task CreateAsync_DuplicateBudgetForCategoryAndPeriod_ReturnsNull()
     {
-        var month = DateTime.UtcNow.Month;
-        var year = DateTime.UtcNow.Year;
+        var month = _time.GetUtcNow().UtcDateTime.Month;
+        var year = _time.GetUtcNow().UtcDateTime.Year;
 
         var existingBudget = new Budget
         {
@@ -119,7 +123,7 @@ public class BudgetServiceTests : IDisposable
             Amount = 500m,
             Month = month,
             Year = year,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
         _context.Budgets.Add(existingBudget);
         await _context.SaveChangesAsync();
@@ -144,8 +148,8 @@ public class BudgetServiceTests : IDisposable
         {
             CategoryId = _testCategory.Id,
             Amount = 1000m,
-            Month = DateTime.UtcNow.Month,
-            Year = DateTime.UtcNow.Year,
+            Month = _time.GetUtcNow().UtcDateTime.Month,
+            Year = _time.GetUtcNow().UtcDateTime.Year,
             AlertAt50Percent = false,
             AlertAt80Percent = true,
             AlertAt100Percent = false
@@ -167,9 +171,9 @@ public class BudgetServiceTests : IDisposable
             UserId = _testUserId,
             CategoryId = _testCategory.Id,
             Amount = 1500m,
-            Month = DateTime.UtcNow.Month,
-            Year = DateTime.UtcNow.Year,
-            CreatedAt = DateTime.UtcNow
+            Month = _time.GetUtcNow().UtcDateTime.Month,
+            Year = _time.GetUtcNow().UtcDateTime.Year,
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
         _context.Budgets.Add(budget);
         await _context.SaveChangesAsync();
@@ -198,9 +202,9 @@ public class BudgetServiceTests : IDisposable
             UserId = otherUserId,
             CategoryId = _testCategory.Id,
             Amount = 1000m,
-            Month = DateTime.UtcNow.Month,
-            Year = DateTime.UtcNow.Year,
-            CreatedAt = DateTime.UtcNow
+            Month = _time.GetUtcNow().UtcDateTime.Month,
+            Year = _time.GetUtcNow().UtcDateTime.Year,
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
         _context.Budgets.Add(budget);
         await _context.SaveChangesAsync();
@@ -213,8 +217,8 @@ public class BudgetServiceTests : IDisposable
     [Fact]
     public async Task GetByCategoryAndPeriodAsync_ExistingBudget_ReturnsDto()
     {
-        var month = DateTime.UtcNow.Month;
-        var year = DateTime.UtcNow.Year;
+        var month = _time.GetUtcNow().UtcDateTime.Month;
+        var year = _time.GetUtcNow().UtcDateTime.Year;
 
         var budget = new Budget
         {
@@ -223,7 +227,7 @@ public class BudgetServiceTests : IDisposable
             Amount = 2000m,
             Month = month,
             Year = year,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
         _context.Budgets.Add(budget);
         await _context.SaveChangesAsync();
@@ -255,7 +259,7 @@ public class BudgetServiceTests : IDisposable
                 Amount = 1000m,
                 Month = 1,
                 Year = 2025,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             },
             new Budget
             {
@@ -264,7 +268,7 @@ public class BudgetServiceTests : IDisposable
                 Amount = 1500m,
                 Month = 2,
                 Year = 2025,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             },
             new Budget
             {
@@ -273,7 +277,7 @@ public class BudgetServiceTests : IDisposable
                 Amount = 2000m,
                 Month = 1,
                 Year = 2025,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             }
         );
         await _context.SaveChangesAsync();
@@ -295,7 +299,7 @@ public class BudgetServiceTests : IDisposable
                 Amount = 1000m,
                 Month = 1,
                 Year = 2025,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             },
             new Budget
             {
@@ -304,7 +308,7 @@ public class BudgetServiceTests : IDisposable
                 Amount = 1500m,
                 Month = 1,
                 Year = 2024,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             }
         );
         await _context.SaveChangesAsync();
@@ -326,7 +330,7 @@ public class BudgetServiceTests : IDisposable
                 Amount = 1000m,
                 Month = 1,
                 Year = 2025,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             },
             new Budget
             {
@@ -335,7 +339,7 @@ public class BudgetServiceTests : IDisposable
                 Amount = 1500m,
                 Month = 2,
                 Year = 2025,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             }
         );
         await _context.SaveChangesAsync();
@@ -358,7 +362,7 @@ public class BudgetServiceTests : IDisposable
                 Amount = i * 100m,
                 Month = i % 12 + 1,
                 Year = 2025,
-                CreatedAt = DateTime.UtcNow.AddDays(-i)
+                CreatedAt = _time.GetUtcNow().UtcDateTime.AddDays(-i)
             });
         }
         await _context.SaveChangesAsync();
@@ -388,7 +392,7 @@ public class BudgetServiceTests : IDisposable
                 Amount = 500m,
                 Month = 1,
                 Year = 2025,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             },
             new Budget
             {
@@ -397,7 +401,7 @@ public class BudgetServiceTests : IDisposable
                 Amount = 1500m,
                 Month = 2,
                 Year = 2025,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             },
             new Budget
             {
@@ -406,7 +410,7 @@ public class BudgetServiceTests : IDisposable
                 Amount = 1000m,
                 Month = 3,
                 Year = 2025,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             }
         );
         await _context.SaveChangesAsync();
@@ -435,12 +439,12 @@ public class BudgetServiceTests : IDisposable
             UserId = _testUserId,
             CategoryId = _testCategory.Id,
             Amount = 1000m,
-            Month = DateTime.UtcNow.Month,
-            Year = DateTime.UtcNow.Year,
+            Month = _time.GetUtcNow().UtcDateTime.Month,
+            Year = _time.GetUtcNow().UtcDateTime.Year,
             AlertAt50Percent = true,
             AlertAt80Percent = true,
             AlertAt100Percent = true,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
         _context.Budgets.Add(budget);
         await _context.SaveChangesAsync();
@@ -467,10 +471,10 @@ public class BudgetServiceTests : IDisposable
             UserId = _testUserId,
             CategoryId = _testCategory.Id,
             Amount = 1000m,
-            Month = DateTime.UtcNow.Month,
-            Year = DateTime.UtcNow.Year,
+            Month = _time.GetUtcNow().UtcDateTime.Month,
+            Year = _time.GetUtcNow().UtcDateTime.Year,
             AlertAt100Percent = true,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
         _context.Budgets.Add(budget);
         await _context.SaveChangesAsync();
@@ -509,9 +513,9 @@ public class BudgetServiceTests : IDisposable
             UserId = otherUserId,
             CategoryId = _testCategory.Id,
             Amount = 1000m,
-            Month = DateTime.UtcNow.Month,
-            Year = DateTime.UtcNow.Year,
-            CreatedAt = DateTime.UtcNow
+            Month = _time.GetUtcNow().UtcDateTime.Month,
+            Year = _time.GetUtcNow().UtcDateTime.Year,
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
         _context.Budgets.Add(budget);
         await _context.SaveChangesAsync();
@@ -534,9 +538,9 @@ public class BudgetServiceTests : IDisposable
             UserId = _testUserId,
             CategoryId = _testCategory.Id,
             Amount = 1000m,
-            Month = DateTime.UtcNow.Month,
-            Year = DateTime.UtcNow.Year,
-            CreatedAt = DateTime.UtcNow
+            Month = _time.GetUtcNow().UtcDateTime.Month,
+            Year = _time.GetUtcNow().UtcDateTime.Year,
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
         _context.Budgets.Add(budget);
         await _context.SaveChangesAsync();
@@ -565,9 +569,9 @@ public class BudgetServiceTests : IDisposable
             UserId = otherUserId,
             CategoryId = _testCategory.Id,
             Amount = 1000m,
-            Month = DateTime.UtcNow.Month,
-            Year = DateTime.UtcNow.Year,
-            CreatedAt = DateTime.UtcNow
+            Month = _time.GetUtcNow().UtcDateTime.Month,
+            Year = _time.GetUtcNow().UtcDateTime.Year,
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
         _context.Budgets.Add(budget);
         await _context.SaveChangesAsync();
@@ -580,7 +584,7 @@ public class BudgetServiceTests : IDisposable
     [Fact]
     public async Task GetCurrentMonthBudgetsAsync_ReturnsOnlyCurrentMonth()
     {
-        var now = DateTime.UtcNow;
+        var now = _time.GetUtcNow().UtcDateTime;
         _context.Budgets.AddRange(
             new Budget
             {
@@ -589,7 +593,7 @@ public class BudgetServiceTests : IDisposable
                 Amount = 1000m,
                 Month = now.Month,
                 Year = now.Year,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             },
             new Budget
             {
@@ -598,7 +602,7 @@ public class BudgetServiceTests : IDisposable
                 Amount = 1500m,
                 Month = now.Month == 1 ? 12 : now.Month - 1,
                 Year = now.Month == 1 ? now.Year - 1 : now.Year,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             }
         );
         await _context.SaveChangesAsync();
@@ -624,7 +628,7 @@ public class BudgetServiceTests : IDisposable
                 Amount = 1000m,
                 Month = 5,
                 Year = 2025,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             },
             new Budget
             {
@@ -633,7 +637,7 @@ public class BudgetServiceTests : IDisposable
                 Amount = 1500m,
                 Month = 5,
                 Year = 2025,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             },
             new Budget
             {
@@ -642,7 +646,7 @@ public class BudgetServiceTests : IDisposable
                 Amount = 500m,
                 Month = 6,
                 Year = 2025,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             }
         );
         await _context.SaveChangesAsync();
@@ -666,7 +670,7 @@ public class BudgetServiceTests : IDisposable
                 Type = TransactionType.Expense,
                 Description = "Despesa 1",
                 Date = targetDate,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             },
             new Transaction
             {
@@ -676,7 +680,7 @@ public class BudgetServiceTests : IDisposable
                 Type = TransactionType.Expense,
                 Description = "Despesa 2",
                 Date = targetDate.AddDays(5),
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             },
             new Transaction
             {
@@ -686,7 +690,7 @@ public class BudgetServiceTests : IDisposable
                 Type = TransactionType.Income,
                 Description = "Receita (não deve contar)",
                 Date = targetDate,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             }
         );
         await _context.SaveChangesAsync();
@@ -706,7 +710,7 @@ public class BudgetServiceTests : IDisposable
             Amount = 1000m,
             Month = 5,
             Year = 2025,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
         _context.Budgets.Add(budget);
 
@@ -718,7 +722,7 @@ public class BudgetServiceTests : IDisposable
             Type = TransactionType.Expense,
             Description = "Despesa",
             Date = new DateTime(2025, 5, 15),
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         });
 
         await _context.SaveChangesAsync();
@@ -754,9 +758,9 @@ public class BudgetServiceTests : IDisposable
                 UserId = _testUserId,
                 CategoryId = _testCategory.Id,
                 Amount = 1000m,
-                Month = DateTime.UtcNow.Month,
-                Year = DateTime.UtcNow.Year,
-                CreatedAt = DateTime.UtcNow
+                Month = _time.GetUtcNow().UtcDateTime.Month,
+                Year = _time.GetUtcNow().UtcDateTime.Year,
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             };
             _context.Budgets.Add(budget);
             await _context.SaveChangesAsync();
@@ -771,7 +775,7 @@ public class BudgetServiceTests : IDisposable
                     Type = TransactionType.Expense,
                     Description = "Test",
                     Date = new DateTime(budget.Year, budget.Month, 15),
-                    CreatedAt = DateTime.UtcNow
+                    CreatedAt = _time.GetUtcNow().UtcDateTime
                 });
                 await _context.SaveChangesAsync();
             }
@@ -800,9 +804,9 @@ public class BudgetServiceTests : IDisposable
             UserId = _testUserId,
             CategoryId = _testCategory.Id,
             Amount = 1000m,
-            Month = DateTime.UtcNow.Month,
-            Year = DateTime.UtcNow.Year,
-            CreatedAt = DateTime.UtcNow
+            Month = _time.GetUtcNow().UtcDateTime.Month,
+            Year = _time.GetUtcNow().UtcDateTime.Year,
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
         _context.Budgets.Add(budget);
         await _context.SaveChangesAsync();
@@ -822,7 +826,7 @@ public class BudgetServiceTests : IDisposable
     [Fact]
     public async Task GetByIdAsync_ComputesHistoricalAveragesAndProjection()
     {
-        var now = DateTime.UtcNow;
+        var now = _time.GetUtcNow().UtcDateTime;
         var budget = new Budget
         {
             UserId = _testUserId,
@@ -830,7 +834,7 @@ public class BudgetServiceTests : IDisposable
             Amount = 1200m,
             Month = now.Month,
             Year = now.Year,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
         _context.Budgets.Add(budget);
 
@@ -867,7 +871,7 @@ public class BudgetServiceTests : IDisposable
                 Type = TransactionType.Expense,
                 Description = "Atual 1",
                 Date = new DateTime(now.Year, now.Month, Math.Min(5, DateTime.DaysInMonth(now.Year, now.Month))),
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _time.GetUtcNow().UtcDateTime
             }
         );
 
@@ -887,7 +891,7 @@ public class BudgetServiceTests : IDisposable
     [Fact]
     public async Task GetOverviewAsync_NoBudgets_ReturnsEmptyStructure()
     {
-        var now = DateTime.UtcNow;
+        var now = _time.GetUtcNow().UtcDateTime;
 
         var overview = await _service.GetOverviewAsync(_testUserId, now.Year, now.Month);
 
@@ -905,7 +909,7 @@ public class BudgetServiceTests : IDisposable
     [Fact]
     public async Task GetOverviewAsync_WithBudgets_ComputesAggregatedMetrics()
     {
-        var now = DateTime.UtcNow;
+        var now = _time.GetUtcNow().UtcDateTime;
         var targetYear = now.Year;
         var targetMonth = now.Month;
 
@@ -914,7 +918,7 @@ public class BudgetServiceTests : IDisposable
             Id = 2,
             UserId = _testUserId,
             Name = "Transporte",
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
         _context.Categories.Add(transportCategory);
 
@@ -925,7 +929,7 @@ public class BudgetServiceTests : IDisposable
             Amount = 1000m,
             Month = targetMonth,
             Year = targetYear,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
 
         var comfortableBudget = new Budget
@@ -935,7 +939,7 @@ public class BudgetServiceTests : IDisposable
             Amount = 500m,
             Month = targetMonth,
             Year = targetYear,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
 
         _context.Budgets.AddRange(criticalBudget, comfortableBudget);
@@ -949,7 +953,7 @@ public class BudgetServiceTests : IDisposable
             Type = TransactionType.Expense,
             Description = "Restaurante",
             Date = transactionDate,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         });
 
         await _context.SaveChangesAsync();
@@ -966,6 +970,42 @@ public class BudgetServiceTests : IDisposable
         Assert.Contains(overview.Comfortable, c => c.CategoryId == transportCategory.Id);
         Assert.True(overview.SuggestedReallocation >= 0m);
         Assert.False(string.IsNullOrWhiteSpace(overview.Recommendation));
+    }
+
+    [Fact]
+    public async Task GetByIdAsync_OnLastDayOfMonth_ProjectionIsNeverBelowSpent()
+    {
+        // Regressão: o burn rate era arredondado antes de projetar (13,33 × 30 = 399,90 < 400 gastos).
+        var lastDay = new FakeTimeProvider(new DateTimeOffset(2026, 11, 30, 23, 0, 0, TimeSpan.Zero));
+        var service = new BudgetService(_context, NullRealtimeNotifier.Instance, lastDay);
+
+        var budget = new Budget
+        {
+            UserId = _testUserId,
+            CategoryId = _testCategory.Id,
+            Amount = 1200m,
+            Month = 11,
+            Year = 2026,
+            CreatedAt = lastDay.GetUtcNow().UtcDateTime
+        };
+        _context.Budgets.Add(budget);
+        _context.Transactions.Add(new Transaction
+        {
+            UserId = _testUserId,
+            CategoryId = _testCategory.Id,
+            Amount = 400m,
+            Type = TransactionType.Expense,
+            Description = "Compra",
+            Date = new DateTime(2026, 11, 5, 0, 0, 0, DateTimeKind.Utc),
+            CreatedAt = lastDay.GetUtcNow().UtcDateTime
+        });
+        await _context.SaveChangesAsync();
+
+        var result = await service.GetByIdAsync(budget.Id, _testUserId);
+
+        Assert.NotNull(result);
+        Assert.Equal(400m, result!.Spent);
+        Assert.Equal(400m, result.ProjectedSpend);
     }
 
     public void Dispose()

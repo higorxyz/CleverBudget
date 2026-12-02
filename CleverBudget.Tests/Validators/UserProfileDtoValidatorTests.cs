@@ -257,8 +257,8 @@ public class ChangePasswordDtoValidatorTests
         var dto = new ChangePasswordDto 
         { 
             CurrentPassword = "OldPass123", 
-            NewPassword = "Abc123", 
-            ConfirmPassword = "Abc123" 
+            NewPassword = "Abcde123", 
+            ConfirmPassword = "Abcde123" 
         };
         var result = _validator.TestValidate(dto);
         result.ShouldNotHaveValidationErrorFor(x => x.NewPassword);

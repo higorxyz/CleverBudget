@@ -2,6 +2,7 @@ using Asp.Versioning;
 using CleverBudget.Core.DTOs;
 using CleverBudget.Core.Enums;
 using CleverBudget.Core.Interfaces;
+using CleverBudget.Core.Money;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -18,11 +19,13 @@ public class ExportController : ControllerBase
 {
     private readonly IExportService _exportService;
     private readonly IExportDeliveryService _exportDeliveryService;
+    private readonly IUserProfileService _profiles;
 
-    public ExportController(IExportService exportService, IExportDeliveryService exportDeliveryService)
+    public ExportController(IExportService exportService, IExportDeliveryService exportDeliveryService, IUserProfileService profiles)
     {
         _exportService = exportService;
         _exportDeliveryService = exportDeliveryService;
+        _profiles = profiles;
     }
 
     private string GetUserId()
@@ -43,7 +46,7 @@ public class ExportController : ControllerBase
         [FromQuery] ExportOptionsQuery? export = null)
     {
         var userId = GetUserId();
-        var options = BuildOptions(export);
+        var options = await BuildOptionsAsync(export, userId);
         var csv = await _exportService.ExportTransactionsToCsvAsync(userId, startDate, endDate, options);
 
         var fileName = $"transacoes_{DateTime.UtcNow:yyyyMMdd_HHmmss}.csv";
@@ -58,7 +61,7 @@ public class ExportController : ControllerBase
     public async Task<IActionResult> ExportCategoriesCsv([FromQuery] ExportOptionsQuery? export = null)
     {
         var userId = GetUserId();
-        var options = BuildOptions(export);
+        var options = await BuildOptionsAsync(export, userId);
         var csv = await _exportService.ExportCategoriesToCsvAsync(userId, options);
 
         var fileName = $"categorias_{DateTime.UtcNow:yyyyMMdd_HHmmss}.csv";
@@ -76,7 +79,7 @@ public class ExportController : ControllerBase
         [FromQuery] ExportOptionsQuery? export = null)
     {
         var userId = GetUserId();
-        var options = BuildOptions(export);
+        var options = await BuildOptionsAsync(export, userId);
         var csv = await _exportService.ExportBudgetOverviewToCsvAsync(userId, year, month, options);
 
         var fileName = $"orcamentos_overview_{DateTime.UtcNow:yyyyMMdd_HHmmss}.csv";
@@ -94,7 +97,7 @@ public class ExportController : ControllerBase
         [FromQuery] ExportOptionsQuery? export = null)
     {
         var userId = GetUserId();
-        var options = BuildOptions(export);
+        var options = await BuildOptionsAsync(export, userId);
         var csv = await _exportService.ExportGoalsToCsvAsync(userId, month, year, options);
 
         var fileName = $"metas_{DateTime.UtcNow:yyyyMMdd_HHmmss}.csv";
@@ -119,7 +122,7 @@ public class ExportController : ControllerBase
         [FromQuery] ExportOptionsQuery? export = null)
     {
         var userId = GetUserId();
-        var options = BuildOptions(export);
+        var options = await BuildOptionsAsync(export, userId);
         var pdf = await _exportService.ExportTransactionsToPdfAsync(userId, startDate, endDate, options);
 
         var fileName = $"transacoes_{DateTime.UtcNow:yyyyMMdd_HHmmss}.pdf";
@@ -140,7 +143,7 @@ public class ExportController : ControllerBase
         [FromQuery] ExportOptionsQuery? export = null)
     {
         var userId = GetUserId();
-        var options = BuildOptions(export);
+        var options = await BuildOptionsAsync(export, userId);
         var pdf = await _exportService.ExportFinancialReportToPdfAsync(userId, startDate, endDate, options);
 
         var fileName = $"relatorio_financeiro_{DateTime.UtcNow:yyyyMMdd_HHmmss}.pdf";
@@ -159,7 +162,7 @@ public class ExportController : ControllerBase
         [FromQuery] ExportOptionsQuery? export = null)
     {
         var userId = GetUserId();
-        var options = BuildOptions(export);
+        var options = await BuildOptionsAsync(export, userId);
         var pdf = await _exportService.ExportBudgetOverviewToPdfAsync(userId, year, month, options);
 
         var fileName = $"orcamentos_overview_{DateTime.UtcNow:yyyyMMdd_HHmmss}.pdf";
@@ -180,7 +183,7 @@ public class ExportController : ControllerBase
         [FromQuery] ExportOptionsQuery? export = null)
     {
         var userId = GetUserId();
-        var options = BuildOptions(export);
+        var options = await BuildOptionsAsync(export, userId);
         var pdf = await _exportService.ExportGoalsReportToPdfAsync(userId, month, year, options);
 
         var fileName = $"metas_{DateTime.UtcNow:yyyyMMdd_HHmmss}.pdf";
@@ -195,7 +198,8 @@ public class ExportController : ControllerBase
 
         if (options.DeliveryMode == ExportDeliveryMode.Download)
         {
-            Response.Headers["Cache-Control"] = $"public,max-age={(int)options.CacheDuration.TotalSeconds}";
+            // Dados financeiros pessoais: nunca permitir cache compartilhado (proxies/CDN).
+            Response.Headers["Cache-Control"] = $"private,max-age={(int)options.CacheDuration.TotalSeconds}";
             return File(payload, contentType, artifactName);
         }
 
@@ -212,20 +216,40 @@ public class ExportController : ControllerBase
         return Ok(new
         {
             delivery.Mode,
-            delivery.Message,
-            delivery.Location,
-            ExpiresAt = DateTimeOffset.UtcNow.Add(options.CacheDuration)
+            delivery.Message
         });
     }
 
-    private static ExportRequestOptions BuildOptions(ExportOptionsQuery? export)
+    /// <summary>
+    /// Opções da exportação. Os valores estão na moeda principal da conta, então o símbolo da moeda
+    /// vem dela (ou de export.currency), não do idioma escolhido.
+    /// </summary>
+    private async Task<ExportRequestOptions> BuildOptionsAsync(ExportOptionsQuery? export, string userId)
+    {
+        var baseCurrency = (await _profiles.GetProfileAsync(userId))?.BaseCurrency ?? Currencies.Default;
+        var options = BuildOptions(export, Currencies.SymbolFor(baseCurrency));
+
+        var culture = (CultureInfo)options.Culture.Clone();
+        culture.NumberFormat.CurrencySymbol = options.CurrencySymbol;
+
+        return new ExportRequestOptions
+        {
+            Culture = culture,
+            CurrencySymbol = options.CurrencySymbol,
+            Variant = options.Variant,
+            DeliveryMode = options.DeliveryMode,
+            CacheDuration = options.CacheDuration
+        };
+    }
+
+    private static ExportRequestOptions BuildOptions(ExportOptionsQuery? export, string defaultCurrencySymbol)
     {
         var culture = ResolveCulture(export?.Locale);
         var variant = ResolveVariant(export?.Variant);
         var delivery = ResolveDelivery(export?.Delivery);
         var cache = ResolveCacheDuration(export?.CacheSeconds);
         var currency = string.IsNullOrWhiteSpace(export?.Currency)
-            ? culture.NumberFormat.CurrencySymbol
+            ? defaultCurrencySymbol
             : export!.Currency!;
 
         return new ExportRequestOptions
@@ -234,7 +258,6 @@ public class ExportController : ControllerBase
             CurrencySymbol = currency,
             Variant = variant,
             DeliveryMode = delivery,
-            Email = export?.Email,
             CacheDuration = cache
         };
     }
@@ -290,8 +313,8 @@ public class ExportController : ControllerBase
     {
         public string? Locale { get; set; }
         public string? Variant { get; set; }
+        /// <summary>Download (padrão) ou Email — o arquivo é enviado para o e-mail da própria conta.</summary>
         public string? Delivery { get; set; }
-        public string? Email { get; set; }
         public string? Currency { get; set; }
         public int? CacheSeconds { get; set; }
     }

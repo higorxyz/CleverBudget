@@ -13,18 +13,25 @@ public class ExportControllerTests
 {
     private readonly Mock<IExportService> _exportServiceMock;
     private readonly Mock<IExportDeliveryService> _exportDeliveryServiceMock;
+    private readonly Mock<IUserProfileService> _profilesMock;
     private readonly ExportController _controller;
     private const string UserId = "test-user-id";
+    private const string AccountEmail = "owner@example.com";
 
     public ExportControllerTests()
     {
     _exportServiceMock = new Mock<IExportService>();
     _exportDeliveryServiceMock = new Mock<IExportDeliveryService>();
-    _controller = new ExportController(_exportServiceMock.Object, _exportDeliveryServiceMock.Object);
+        _profilesMock = new Mock<IUserProfileService>();
+        _profilesMock
+            .Setup(p => p.GetProfileAsync(UserId))
+            .ReturnsAsync(new UserProfileDto { Id = UserId, BaseCurrency = "BRL" });
+        _controller = new ExportController(_exportServiceMock.Object, _exportDeliveryServiceMock.Object, _profilesMock.Object);
 
         var claims = new List<Claim>
         {
-            new Claim(ClaimTypes.NameIdentifier, UserId)
+            new Claim(ClaimTypes.NameIdentifier, UserId),
+            new Claim(ClaimTypes.Email, AccountEmail)
         };
         var identity = new ClaimsIdentity(claims, "TestAuth");
         var claimsPrincipal = new ClaimsPrincipal(identity);
@@ -270,7 +277,6 @@ public class ExportControllerTests
         var query = new ExportController.ExportOptionsQuery
         {
             Delivery = "Email",
-            Email = "user@example.com",
             CacheSeconds = 60
         };
 
@@ -282,55 +288,9 @@ public class ExportControllerTests
         var payload = okResult.Value!;
         Assert.Equal(ExportDeliveryMode.Email, GetProperty<ExportDeliveryMode>(payload, "Mode"));
         Assert.Equal("Arquivo enviado por email.", GetProperty<string>(payload, "Message"));
-        Assert.Null(GetProperty<string?>(payload, "Location"));
-        var expiresAt = GetProperty<DateTimeOffset>(payload, "ExpiresAt");
-        var delta = expiresAt - DateTimeOffset.UtcNow;
-        Assert.InRange(delta.TotalSeconds, 55, 65);
         Assert.NotNull(capturedOptions);
         Assert.Equal(ExportDeliveryMode.Email, capturedOptions!.DeliveryMode);
-        Assert.Equal("user@example.com", capturedOptions.Email);
         Assert.Equal(TimeSpan.FromSeconds(60), capturedOptions.CacheDuration);
-        _exportDeliveryServiceMock.Verify(d => d.DeliverAsync(UserId, It.IsAny<string>(), csvData, It.IsAny<ExportRequestOptions>()), Times.Once);
-    }
-
-    [Fact]
-    public async Task ExportTransactionsCsv_SignedLinkDelivery_ReturnsLocation()
-    {
-        // Arrange
-        var csvData = System.Text.Encoding.UTF8.GetBytes("data");
-
-        _exportServiceMock
-            .Setup(s => s.ExportTransactionsToCsvAsync(UserId, null, null, It.IsAny<ExportRequestOptions>()))
-            .ReturnsAsync(csvData);
-
-        _exportDeliveryServiceMock
-            .Setup(d => d.DeliverAsync(UserId, It.IsAny<string>(), csvData, It.IsAny<ExportRequestOptions>()))
-            .ReturnsAsync(new ExportDeliveryResultDto
-            {
-                Delivered = true,
-                Mode = ExportDeliveryMode.SignedLink,
-                Location = "exports/file-token.csv",
-                Message = "Disponível"
-            });
-
-        var query = new ExportController.ExportOptionsQuery
-        {
-            Delivery = "SignedLink",
-            CacheSeconds = 45
-        };
-
-        // Act
-        var result = await _controller.ExportTransactionsCsv(null, null, query);
-
-        // Assert
-        var okResult = Assert.IsType<OkObjectResult>(result);
-        var payload = okResult.Value!;
-        Assert.Equal("exports/file-token.csv", GetProperty<string>(payload, "Location"));
-        Assert.Equal(ExportDeliveryMode.SignedLink, GetProperty<ExportDeliveryMode>(payload, "Mode"));
-        Assert.Equal("Disponível", GetProperty<string>(payload, "Message"));
-        var expiresAt = GetProperty<DateTimeOffset>(payload, "ExpiresAt");
-        var delta = expiresAt - DateTimeOffset.UtcNow;
-        Assert.InRange(delta.TotalSeconds, 40, 50);
         _exportDeliveryServiceMock.Verify(d => d.DeliverAsync(UserId, It.IsAny<string>(), csvData, It.IsAny<ExportRequestOptions>()), Times.Once);
     }
 
@@ -355,8 +315,7 @@ public class ExportControllerTests
 
         var query = new ExportController.ExportOptionsQuery
         {
-            Delivery = "Email",
-            Email = "user@example.com"
+            Delivery = "Email"
         };
 
         // Act
@@ -397,14 +356,13 @@ public class ExportControllerTests
         var fileResult = Assert.IsType<FileContentResult>(result);
         Assert.Equal(csvData, fileResult.FileContents);
         Assert.Equal("en-US", _controller.Response.Headers["Content-Language"].ToString());
-        Assert.Equal("public,max-age=120", _controller.Response.Headers["Cache-Control"].ToString());
+        Assert.Equal("private,max-age=120", _controller.Response.Headers["Cache-Control"].ToString());
         Assert.NotNull(capturedOptions);
         Assert.Equal("en-US", capturedOptions!.Culture.Name);
         Assert.Equal(ExportVariant.Summary, capturedOptions.Variant);
         Assert.Equal("USD", capturedOptions.CurrencySymbol);
         Assert.Equal(TimeSpan.FromSeconds(120), capturedOptions.CacheDuration);
         Assert.Equal(ExportDeliveryMode.Download, capturedOptions.DeliveryMode);
-        Assert.Null(capturedOptions.Email);
     }
 
     [Fact]

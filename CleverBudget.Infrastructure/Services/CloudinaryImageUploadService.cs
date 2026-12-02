@@ -1,36 +1,51 @@
 using CloudinaryDotNet;
 using CloudinaryDotNet.Actions;
 using CleverBudget.Core.Interfaces;
-using Microsoft.Extensions.Configuration;
+using CleverBudget.Core.Options;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace CleverBudget.Infrastructure.Services;
 
 public class CloudinaryImageUploadService : IImageUploadService
 {
-    private readonly Cloudinary _cloudinary;
+    private readonly CloudinaryOptions _options;
     private readonly ILogger<CloudinaryImageUploadService> _logger;
+    private readonly Lazy<Cloudinary?> _cloudinary;
 
-    public CloudinaryImageUploadService(IConfiguration configuration, ILogger<CloudinaryImageUploadService> logger)
+    public CloudinaryImageUploadService(IOptions<CloudinaryOptions> options, ILogger<CloudinaryImageUploadService> logger)
     {
+        _options = options.Value;
         _logger = logger;
 
-        var cloudName = configuration["Cloudinary:CloudName"] ?? Environment.GetEnvironmentVariable("CLOUDINARY_CLOUD_NAME");
-        var apiKey = configuration["Cloudinary:ApiKey"] ?? Environment.GetEnvironmentVariable("CLOUDINARY_API_KEY");
-        var apiSecret = configuration["Cloudinary:ApiSecret"] ?? Environment.GetEnvironmentVariable("CLOUDINARY_API_SECRET");
-
-        if (string.IsNullOrEmpty(cloudName) || string.IsNullOrEmpty(apiKey) || string.IsNullOrEmpty(apiSecret))
+        // Criação adiada: sem credenciais, o construtor do SDK lançaria exceção e derrubaria
+        // qualquer endpoint que dependa deste serviço (ex.: todo o ProfileController).
+        _cloudinary = new Lazy<Cloudinary?>(() =>
         {
-            _logger.LogWarning("⚠️ Cloudinary credentials not configured. Image upload will not work.");
-        }
+            if (!_options.IsConfigured)
+            {
+                return null;
+            }
 
-        var account = new Account(cloudName, apiKey, apiSecret);
-        _cloudinary = new Cloudinary(account);
-        _cloudinary.Api.Secure = true;
+            var client = new Cloudinary(new Account(_options.CloudName, _options.ApiKey, _options.ApiSecret));
+            client.Api.Secure = true;
+            return client;
+        });
     }
 
     public async Task<ImageUploadResponse> UploadImageAsync(Stream imageStream, string fileName, string folder = "profile-photos")
     {
+        var cloudinary = _cloudinary.Value;
+        if (cloudinary is null)
+        {
+            _logger.LogWarning("Cloudinary não configurado; upload de imagem indisponível.");
+            return new ImageUploadResponse
+            {
+                Success = false,
+                ErrorMessage = "Upload de imagens indisponível no momento."
+            };
+        }
+
         try
         {
             var uploadParams = new ImageUploadParams
@@ -44,12 +59,16 @@ public class CloudinaryImageUploadService : IImageUploadService
                     .Gravity("face"),
                 Overwrite = true,
                 UniqueFilename = true,
-                Format = "jpg",
-                // 🛡️ Moderação de conteúdo com AWS Rekognition
-                Moderation = "aws_rek"
+                Format = "jpg"
             };
 
-            var uploadResult = await _cloudinary.UploadAsync(uploadParams);
+            // Moderação é um add-on com cota própria no Cloudinary; só é usada quando configurada.
+            if (!string.IsNullOrWhiteSpace(_options.Moderation))
+            {
+                uploadParams.Moderation = _options.Moderation;
+            }
+
+            var uploadResult = await cloudinary.UploadAsync(uploadParams);
 
             if (uploadResult.Error != null)
             {
@@ -104,10 +123,16 @@ public class CloudinaryImageUploadService : IImageUploadService
 
     public async Task<bool> DeleteImageAsync(string publicId)
     {
+        var cloudinary = _cloudinary.Value;
+        if (cloudinary is null)
+        {
+            return false;
+        }
+
         try
         {
             var deletionParams = new DeletionParams(publicId);
-            var result = await _cloudinary.DestroyAsync(deletionParams);
+            var result = await cloudinary.DestroyAsync(deletionParams);
 
             if (result.Result == "ok")
             {

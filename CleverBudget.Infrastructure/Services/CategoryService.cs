@@ -12,10 +12,12 @@ namespace CleverBudget.Infrastructure.Services;
 public class CategoryService : ICategoryService
 {
     private readonly AppDbContext _context;
+    private readonly TimeProvider _timeProvider;
 
-    public CategoryService(AppDbContext context)
+    public CategoryService(AppDbContext context, TimeProvider timeProvider)
     {
         _context = context;
+        _timeProvider = timeProvider;
     }
 
     /// <summary>
@@ -94,9 +96,9 @@ public class CategoryService : ICategoryService
     {
         if (!string.IsNullOrWhiteSpace(filter.Search))
         {
-            var search = filter.Search.Trim();
-            var pattern = $"%{search}%";
-            query = query.Where(c => EF.Functions.Like(c.Name, pattern) || (c.Segment != null && EF.Functions.Like(c.Segment, pattern)));
+            // Busca sem diferenciar maiúsculas; Contains também escapa "%" e "_" digitados pelo usuário.
+            var search = filter.Search.Trim().ToLowerInvariant();
+            query = query.Where(c => c.Name.ToLower().Contains(search) || (c.Segment != null && c.Segment.ToLower().Contains(search)));
         }
 
         if (filter.Kinds != null && filter.Kinds.Count > 0)
@@ -146,7 +148,7 @@ public class CategoryService : ICategoryService
 
     private async Task<Dictionary<int, CategoryUsageSummaryDto>> BuildUsageLookupAsync(string userId, int[] categoryIds)
     {
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         var currentMonth = now.Month;
         var currentYear = now.Year;
 
@@ -237,7 +239,7 @@ public class CategoryService : ICategoryService
             Segment = string.IsNullOrWhiteSpace(dto.Segment) ? null : dto.Segment.Trim(),
             Tags = CategoryTagHelper.Serialize(dto.Tags),
             IsDefault = false,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _timeProvider.GetUtcNow().UtcDateTime
         };
 
         _context.Categories.Add(category);
@@ -301,6 +303,13 @@ public class CategoryService : ICategoryService
             return false;
 
         if (category.Transactions.Any())
+            return false;
+
+        // Orçamentos, metas e recorrências também apontam para a categoria (FK sem cascata).
+        var inUse = await _context.Budgets.AnyAsync(b => b.CategoryId == id)
+            || await _context.Goals.AnyAsync(g => g.CategoryId == id)
+            || await _context.RecurringTransactions.AnyAsync(r => r.CategoryId == id);
+        if (inUse)
             return false;
 
         _context.Categories.Remove(category);

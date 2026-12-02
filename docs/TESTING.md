@@ -2,13 +2,16 @@
 
 ## 📋 Visão Geral
 
-A solução conta com testes automatizados para os principais serviços, controllers e validadores. O objetivo desta página é descrever como executar e evoluir essa suíte.
+A solução tem **492 testes automatizados**, cobrindo serviços, controllers, validadores, regras de domínio e a API completa em memória. Eles rodam sem banco e sem rede, e o CI executa todos a cada push e pull request.
 
 ### Stack utilizada
 
 - **xUnit** – framework base
 - **Moq** – mocks para dependências (`UserManager`, `IEmailService`, etc.)
-- **Microsoft.EntityFrameworkCore.InMemory** – apoio a cenários com `AppDbContext`
+- **EF Core InMemory** – serviços com `AppDbContext`
+- **EF Core SQLite (em memória)** – cenários que precisam de banco relacional com transação (backup/restauração)
+- **Microsoft.AspNetCore.Mvc.Testing** – testes de integração com a API real (`WebApplicationFactory`)
+- **Microsoft.Extensions.TimeProvider.Testing** – relógio fixo (`FakeTimeProvider`) para regras que dependem da data
 - **Coverlet / ReportGenerator** (opcional) – geração de relatórios de cobertura
 
 ## 🏃 Como executar
@@ -52,33 +55,18 @@ reportgenerator -reports:"**/coverage.cobertura.xml" -targetdir:"coveragereport"
 
 ```
 CleverBudget.Tests/
-├── Controllers/
-│   ├── AuthControllerTests.cs
-│   ├── BudgetsControllerTests.cs
-│   ├── CategoriesControllerTests.cs
-│   ├── ExportControllerTests.cs
-│   ├── GoalsControllerTests.cs
-│   ├── ProfileControllerTests.cs
-│   ├── RecurringTransactionsControllerTests.cs
-│   ├── ReportsControllerTests.cs
-│   └── TransactionsControllerTests.cs
-├── Services/
-│   ├── AuthServiceTests.cs
-│   ├── BudgetServiceTests.cs
-│   ├── CategoryServiceTests.cs
-│   ├── EmailServiceTests.cs
-│   ├── ExportServiceTests.cs
-│   ├── GoalServiceTests.cs
-│   ├── RecurringTransactionServiceTests.cs
-│   ├── ReportServiceTests.cs
-│   ├── TransactionServiceTests.cs
-│   └── UserProfileServiceTests.cs
+├── Controllers/       # Controllers com serviços simulados (Moq)
+├── HealthChecks/
+├── Infrastructure/
+│   ├── DatabaseConnectionResolverTests.cs   # URLs do Neon/Render → Npgsql
+│   └── NpgsqlQueryTranslationTests.cs       # consultas traduzíveis para SQL do PostgreSQL
+├── Integration/
+│   ├── CustomWebApplicationFactory.cs       # API real com InMemory e e-mail simulado
+│   └── ApiIntegrationTests.cs               # auth, bloqueio de conta, papel Admin, rate limit, Swagger
+├── Scheduling/
+│   └── RecurrenceScheduleTests.cs           # recuperação de dias perdidos, dia 31, 29/02
+├── Services/          # Um arquivo por serviço (inclui o gerador de recorrentes e o EmailService)
 └── Validators/
-    ├── CreateBudgetDtoValidatorTests.cs
-    ├── CreateCategoryDtoValidatorTests.cs
-    ├── CreateTransactionDtoValidatorTests.cs
-    ├── RegisterDtoValidatorTests.cs
-    └── UserProfileDtoValidatorTests.cs
 ```
 
 ## ✍️ Escrevendo novos testes
@@ -91,7 +79,7 @@ public async Task UpdateAsync_WhenCategoryDoesNotBelongToUser_ReturnsNull()
 {
     // Arrange
     using var context = TestDbContextFactory.Create();
-    var service = new TransactionService(context);
+    var service = new TransactionService(context, TimeProvider.System);
 
     var dto = new UpdateTransactionDto { CategoryId = 99 };
 
@@ -134,7 +122,28 @@ private static Mock<UserManager<User>> BuildUserManager()
 }
 ```
 
-Chaves usadas em produção (como `JwtSettings:SecretKey`) podem ser configuradas nos testes via `ConfigurationBuilder` ou `IConfiguration` mockado conforme a necessidade.
+### Regras que dependem da data
+
+Todos os serviços recebem `TimeProvider`. Nos testes, fixe o relógio para que o resultado não dependa do dia em que o teste roda:
+
+```csharp
+var time = new FakeTimeProvider(new DateTimeOffset(2026, 11, 15, 12, 0, 0, TimeSpan.Zero));
+var service = new BudgetService(context, NullRealtimeNotifier.Instance, time);
+```
+
+### Testes de integração
+
+`CustomWebApplicationFactory` sobe a API real (mesma pipeline de produção) trocando o PostgreSQL por InMemory, desligando os workers em background e simulando o `IEmailService`. Para mudar uma configuração num teste específico:
+
+```csharp
+using var factory = _factory.WithWebHostBuilder(b => b.UseSetting("RateLimiting:AuthPermitLimit", "2"));
+```
+
+### O que os testes não cobrem
+
+O EF InMemory não executa SQL. A compatibilidade com PostgreSQL é garantida por:
+- `NpgsqlQueryTranslationTests`, que traduz as consultas sensíveis para SQL do PostgreSQL sem precisar de banco;
+- o job `migrations` do CI, que aplica as migrations num PostgreSQL 17 real e verifica se o modelo tem mudanças sem migration.
 
 ## 📊 Cobertura e metas
 
@@ -152,7 +161,7 @@ Quando novos módulos forem adicionados, inclua testes em paralelo sempre que po
 - Evite dependência entre testes; cada um precisa montar e limpar seus próprios dados.
 - Prefira dados explícitos em vez de mocks excessivos; use InMemory para cenários EF Core.
 - Utilize `Theory` + `InlineData` para cobrir múltiplos casos simples.
-- Se um teste depende de chrono, congele o tempo com helpers ou encapsule `DateTime.UtcNow`.
+- Nunca use `DateTime.UtcNow` em regra de negócio: injete `TimeProvider` e use `FakeTimeProvider` nos testes.
 
 ## ⚙️ Dicas de debug
 
@@ -168,9 +177,8 @@ Quando novos módulos forem adicionados, inclua testes em paralelo sempre que po
 
 ## Próximos passos sugeridos
 
-- Expandir testes de background services.
 - Medir cobertura periodicamente (Coverlet) e definir metas graduais.
-- Integrar os testes ao pipeline CI/CD para execução automática.
+- Testes de integração contra PostgreSQL real com Testcontainers.
 
 ---
 

@@ -56,7 +56,8 @@ public sealed class BackupServiceTests : IDisposable
             _context,
             _options,
             NullLogger<BackupService>.Instance,
-            new TestHostEnvironment(_contentRootPath));
+            new TestHostEnvironment(_contentRootPath),
+            TimeProvider.System);
     }
 
     [Fact]
@@ -115,7 +116,8 @@ public sealed class BackupServiceTests : IDisposable
             newContext,
             _options,
             NullLogger<BackupService>.Instance,
-            new TestHostEnvironment(_contentRootPath));
+            new TestHostEnvironment(_contentRootPath),
+            TimeProvider.System);
 
         using var stream = new MemoryStream(backup.Content);
         await newService.RestoreBackupAsync(stream);
@@ -129,6 +131,45 @@ public sealed class BackupServiceTests : IDisposable
         Assert.Equal(1, newContext.Budgets.Count());
         Assert.Equal(1, newContext.Goals.Count());
         Assert.Equal(1, newContext.RecurringTransactions.Count());
+    }
+
+    [Fact]
+    public async Task RestoreBackupAsync_PreservesCategoryClassificationAndInsights()
+    {
+        SeedSampleData();
+        var category = _context.Categories.Single();
+        category.Kind = CategoryKind.Discretionary;
+        category.Segment = "Restaurantes";
+        category.Tags = "[\"lazer\",\"fim-de-semana\"]";
+        _context.FinancialInsights.Add(new FinancialInsightRecord
+        {
+            UserId = _userId,
+            Category = InsightCategory.SpendingPattern,
+            Severity = InsightSeverity.High,
+            Title = "Gastos elevados",
+            Summary = "Resumo",
+            Recommendation = "Reduza",
+            GeneratedAt = DateTime.UtcNow,
+            DataPointsJson = "[]"
+        });
+        _context.SaveChanges();
+
+        var backup = await _service.CreateBackupAsync(persistToDisk: false);
+
+        using var newConnection = new SqliteConnection("DataSource=:memory:");
+        newConnection.Open();
+        using var newContext = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(newConnection).Options);
+        newContext.Database.EnsureCreated();
+        var newService = new BackupService(newContext, _options, NullLogger<BackupService>.Instance, new TestHostEnvironment(_contentRootPath), TimeProvider.System);
+
+        using var stream = new MemoryStream(backup.Content);
+        await newService.RestoreBackupAsync(stream);
+
+        var restored = newContext.Categories.Single();
+        Assert.Equal(CategoryKind.Discretionary, restored.Kind);
+        Assert.Equal("Restaurantes", restored.Segment);
+        Assert.Equal("[\"lazer\",\"fim-de-semana\"]", restored.Tags);
+        Assert.Equal("Gastos elevados", newContext.FinancialInsights.Single().Title);
     }
 
     private void SeedSampleData()

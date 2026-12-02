@@ -1,3 +1,4 @@
+using CleverBudget.Core.Money;
 using CleverBudget.Core.DTOs;
 using FluentValidation;
 
@@ -7,6 +8,10 @@ public class RegisterDtoValidator : AbstractValidator<RegisterDto>
 {
     public RegisterDtoValidator()
     {
+        RuleFor(x => x.BaseCurrency)
+            .Must(c => string.IsNullOrWhiteSpace(c) || Currencies.IsWellFormed(c))
+            .WithMessage("Moeda principal deve ser um código ISO 4217 de 3 letras (ex.: BRL).");
+
         RuleFor(x => x.FirstName)
             .NotEmpty().WithMessage("Nome é obrigatório.")
             .MinimumLength(2).WithMessage("Nome deve ter pelo menos 2 caracteres.")
@@ -24,7 +29,7 @@ public class RegisterDtoValidator : AbstractValidator<RegisterDto>
 
         RuleFor(x => x.Password)
             .NotEmpty().WithMessage("Senha é obrigatória.")
-            .MinimumLength(6).WithMessage("Senha deve ter pelo menos 6 caracteres.")
+            .MinimumLength(8).WithMessage("Senha deve ter pelo menos 8 caracteres.")
             .Matches(@"[A-Z]").WithMessage("Senha deve conter pelo menos uma letra maiúscula.")
             .Matches(@"[a-z]").WithMessage("Senha deve conter pelo menos uma letra minúscula.")
             .Matches(@"[0-9]").WithMessage("Senha deve conter pelo menos um número.");

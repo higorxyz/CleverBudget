@@ -1,36 +1,28 @@
-using System;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
+using Microsoft.Extensions.Configuration;
 
 namespace CleverBudget.Infrastructure.Data;
 
+/// <summary>
+/// Usado pelas ferramentas do EF Core (<c>dotnet ef migrations add</c>, <c>database update</c>).
+/// Sem configuração, aponta para o PostgreSQL local do <c>docker-compose.yml</c>.
+/// </summary>
 public class DesignTimeDbContextFactory : IDesignTimeDbContextFactory<AppDbContext>
 {
+    public const string LocalDevelopmentConnection =
+        "Host=localhost;Port=5432;Database=cleverbudget;Username=postgres;Password=postgres";
+
     public AppDbContext CreateDbContext(string[] args)
     {
-    var optionsBuilder = new DbContextOptionsBuilder<AppDbContext>();
+        var configuration = new ConfigurationBuilder()
+            .AddEnvironmentVariables()
+            .Build();
 
-        var connectionString = Environment.GetEnvironmentVariable("ConnectionStrings__DefaultConnection")
-            ?? Environment.GetEnvironmentVariable("DATABASE_URL")
-            ?? "Data Source=cleverbudget.db";
+        var connectionString = DatabaseConnectionResolver.Resolve(configuration) ?? LocalDevelopmentConnection;
 
-        if (connectionString.StartsWith("postgres", StringComparison.OrdinalIgnoreCase))
-        {
-            var uri = new Uri(connectionString);
-            var userInfo = uri.UserInfo.Split(':');
-            var npgsqlConnection =
-                $"Host={uri.Host};Port={uri.Port};Database={uri.AbsolutePath.TrimStart('/')};Username={userInfo[0]};Password={userInfo[1]};SSL Mode=Require;Trust Server Certificate=true";
-
-            optionsBuilder.UseNpgsql(npgsqlConnection);
-        }
-        else if (connectionString.Contains("Host=", StringComparison.OrdinalIgnoreCase))
-        {
-            optionsBuilder.UseNpgsql(connectionString);
-        }
-        else
-        {
-            optionsBuilder.UseSqlite(connectionString);
-        }
+        var optionsBuilder = new DbContextOptionsBuilder<AppDbContext>();
+        optionsBuilder.UseNpgsql(connectionString);
 
         return new AppDbContext(optionsBuilder.Options);
     }

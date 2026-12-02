@@ -1,3 +1,5 @@
+using CleverBudget.Core.Money;
+using CleverBudget.Core.Exceptions;
 using CleverBudget.Core.Common;
 using CleverBudget.Core.DTOs;
 using CleverBudget.Core.Entities;
@@ -19,11 +21,19 @@ namespace CleverBudget.Infrastructure.Services;
 public class TransactionService : ITransactionService
 {
     private readonly AppDbContext _context;
+    private readonly TimeProvider _timeProvider;
+    private readonly CurrencyConverter _converter;
 
-    public TransactionService(AppDbContext context)
+    public TransactionService(AppDbContext context, TimeProvider timeProvider, CurrencyConverter converter)
     {
         _context = context;
+        _timeProvider = timeProvider;
+        _converter = converter;
     }
+
+    private async Task<string> GetBaseCurrencyAsync(string userId) =>
+        await _context.Users.Where(u => u.Id == userId).Select(u => u.BaseCurrency).FirstOrDefaultAsync()
+        ?? Currencies.Default;
 
     /// <summary>
     /// Método NOVO com paginação
@@ -51,6 +61,9 @@ public class TransactionService : ITransactionService
         {
             Id = t.Id,
             Amount = t.Amount,
+            Currency = t.Currency,
+            OriginalAmount = t.OriginalAmount,
+            ExchangeRate = t.ExchangeRate,
             Type = t.Type,
             Description = t.Description,
             CategoryId = t.CategoryId,
@@ -99,6 +112,9 @@ public class TransactionService : ITransactionService
             {
                 Id = t.Id,
                 Amount = t.Amount,
+                Currency = t.Currency,
+                OriginalAmount = t.OriginalAmount,
+                ExchangeRate = t.ExchangeRate,
                 Type = t.Type,
                 Description = t.Description,
                 CategoryId = t.CategoryId,
@@ -153,6 +169,7 @@ public class TransactionService : ITransactionService
         using var csv = new CsvReader(reader, config);
 
         var fallbackKind = ParseCategoryKind(options.CategoryFallbackKind);
+        var baseCurrency = await GetBaseCurrencyAsync(userId);
         var categories = await _context.Categories
             .Where(c => c.UserId == userId)
             .ToListAsync();
@@ -211,15 +228,30 @@ public class TransactionService : ITransactionService
                 continue;
             }
 
+            ConvertedAmount converted;
+            try
+            {
+                converted = await _converter.ConvertAsync(baseCurrency, record.Currency, record.Amount, record.Date);
+            }
+            catch (Exception ex) when (ex is UnsupportedCurrencyException or ExchangeRateUnavailableException)
+            {
+                result.Skipped++;
+                result.Errors.Add($"Linha {rowNumber}: {ex.Message}");
+                continue;
+            }
+
             var transaction = new Transaction
             {
                 UserId = userId,
-                Amount = record.Amount,
+                Amount = converted.BaseAmount,
+                Currency = converted.Currency,
+                OriginalAmount = converted.OriginalAmount,
+                ExchangeRate = converted.ExchangeRate,
                 Type = transactionType,
                 Description = record.Description.Trim(),
                 CategoryId = categoryResolution.CategoryId,
                 Date = record.Date,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = _timeProvider.GetUtcNow().UtcDateTime
             };
 
             if (options.UpsertExisting)
@@ -228,7 +260,8 @@ public class TransactionService : ITransactionService
                     t.UserId == userId &&
                     t.Date == record.Date &&
                     t.Description == transaction.Description &&
-                    t.Amount == record.Amount);
+                    t.OriginalAmount == record.Amount &&
+                    t.Currency == converted.Currency);
 
                 if (existing != null)
                 {
@@ -236,7 +269,9 @@ public class TransactionService : ITransactionService
                     existing.CategoryId = categoryResolution.CategoryId;
                     existing.Date = record.Date;
                     existing.Description = transaction.Description;
-                    existing.Amount = record.Amount;
+                    existing.Amount = converted.BaseAmount;
+                    existing.OriginalAmount = converted.OriginalAmount;
+                    existing.ExchangeRate = converted.ExchangeRate;
                     result.Imported++;
                     continue;
                 }
@@ -263,6 +298,9 @@ public class TransactionService : ITransactionService
         {
             Id = transaction.Id,
             Amount = transaction.Amount,
+            Currency = transaction.Currency,
+            OriginalAmount = transaction.OriginalAmount,
+            ExchangeRate = transaction.ExchangeRate,
             Type = transaction.Type,
             Description = transaction.Description,
             CategoryId = transaction.CategoryId,
@@ -292,15 +330,20 @@ public class TransactionService : ITransactionService
         if (!categoryExists)
             return null;
 
+        var converted = await _converter.ConvertAsync(await GetBaseCurrencyAsync(userId), dto.Currency, dto.Amount, dto.Date, dto.ExchangeRate);
+
         var transaction = new Transaction
         {
             UserId = userId,
-            Amount = dto.Amount,
+            Amount = converted.BaseAmount,
+            Currency = converted.Currency,
+            OriginalAmount = converted.OriginalAmount,
+            ExchangeRate = converted.ExchangeRate,
             Type = dto.Type,
             Description = dto.Description,
             CategoryId = dto.CategoryId,
             Date = dto.Date,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _timeProvider.GetUtcNow().UtcDateTime
         };
 
         _context.Transactions.Add(transaction);
@@ -328,8 +371,25 @@ public class TransactionService : ITransactionService
             transaction.CategoryId = dto.CategoryId.Value;
         }
 
-        if (dto.Amount.HasValue)
-            transaction.Amount = dto.Amount.Value;
+        if (dto.Amount.HasValue || dto.Currency is not null || dto.ExchangeRate.HasValue || dto.Date.HasValue)
+        {
+            var currency = dto.Currency ?? transaction.Currency;
+            var date = dto.Date ?? transaction.Date;
+            var sameRateContext = Currencies.Normalize(currency) == transaction.Currency && date.Date == transaction.Date.Date;
+
+            // Mantém a cotação original se nem a moeda nem a data mudaram; senão, recalcula.
+            var converted = await _converter.ConvertAsync(
+                await GetBaseCurrencyAsync(userId),
+                currency,
+                dto.Amount ?? transaction.OriginalAmount,
+                date,
+                dto.ExchangeRate ?? (sameRateContext ? transaction.ExchangeRate : null));
+
+            transaction.Amount = converted.BaseAmount;
+            transaction.Currency = converted.Currency;
+            transaction.OriginalAmount = converted.OriginalAmount;
+            transaction.ExchangeRate = converted.ExchangeRate;
+        }
 
         if (dto.Type.HasValue)
             transaction.Type = dto.Type.Value;
@@ -420,10 +480,11 @@ public class TransactionService : ITransactionService
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var pattern = $"%{search.Trim()}%";
+            // Busca sem diferenciar maiúsculas; Contains também escapa "%" e "_" digitados pelo usuário.
+            var term = search.Trim().ToLowerInvariant();
             query = query.Where(t =>
-                EF.Functions.Like(t.Description, pattern) ||
-                EF.Functions.Like(t.Category.Name, pattern));
+                t.Description.ToLower().Contains(term) ||
+                t.Category.Name.ToLower().Contains(term));
         }
 
         if (minAmount.HasValue)
@@ -445,6 +506,9 @@ public class TransactionService : ITransactionService
         {
             Id = projection.Id,
             Amount = projection.Amount,
+            Currency = projection.Currency,
+            OriginalAmount = projection.OriginalAmount,
+            ExchangeRate = projection.ExchangeRate,
             Type = projection.Type,
             Description = projection.Description,
             CategoryId = projection.CategoryId,
@@ -476,6 +540,9 @@ public class TransactionService : ITransactionService
     {
         public int Id { get; set; }
         public decimal Amount { get; set; }
+        public string Currency { get; set; } = string.Empty;
+        public decimal OriginalAmount { get; set; }
+        public decimal ExchangeRate { get; set; }
         public TransactionType Type { get; set; }
         public string Description { get; set; } = string.Empty;
         public int CategoryId { get; set; }
@@ -505,6 +572,10 @@ public class TransactionService : ITransactionService
 
         [Name("category")]
         public string Category { get; set; } = string.Empty;
+
+        [Name("currency")]
+        [Optional]
+        public string? Currency { get; set; }
     }
 
     private static bool TryParseTransactionType(string? raw, out TransactionType type)
@@ -569,7 +640,7 @@ public class TransactionService : ITransactionService
             Segment = null,
             Tags = "[]",
             IsDefault = false,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _timeProvider.GetUtcNow().UtcDateTime
         };
 
         await _context.Categories.AddAsync(newCategory);

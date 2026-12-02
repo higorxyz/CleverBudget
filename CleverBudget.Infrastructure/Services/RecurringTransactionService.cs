@@ -1,8 +1,10 @@
+using CleverBudget.Core.Money;
 using CleverBudget.Core.Common;
 using CleverBudget.Core.DTOs;
 using CleverBudget.Core.Entities;
 using CleverBudget.Core.Enums;
 using CleverBudget.Core.Interfaces;
+using CleverBudget.Core.Scheduling;
 using CleverBudget.Infrastructure.Data;
 using CleverBudget.Infrastructure.Extensions;
 using Microsoft.EntityFrameworkCore;
@@ -13,10 +15,22 @@ namespace CleverBudget.Infrastructure.Services;
 public class RecurringTransactionService : IRecurringTransactionService
 {
     private readonly AppDbContext _context;
+    private readonly TimeProvider _timeProvider;
+    private readonly CurrencyConverter _converter;
 
-    public RecurringTransactionService(AppDbContext context)
+    public RecurringTransactionService(AppDbContext context, TimeProvider timeProvider, CurrencyConverter converter)
     {
         _context = context;
+        _timeProvider = timeProvider;
+        _converter = converter;
+    }
+
+    /// <summary>Estimativa em moeda principal pela cotação de hoje (usada na previsão de gastos).</summary>
+    private async Task<ConvertedAmount> EstimateAsync(string userId, string? currency, decimal amount)
+    {
+        var baseCurrency = await _context.Users.Where(u => u.Id == userId).Select(u => u.BaseCurrency).FirstOrDefaultAsync()
+            ?? Currencies.Default;
+        return await _converter.ConvertAsync(baseCurrency, currency, amount, _timeProvider.GetUtcNow().UtcDateTime);
     }
 
     public async Task<IEnumerable<RecurringTransactionResponseDto>> GetAllAsync(string userId, bool? isActive = null)
@@ -81,10 +95,14 @@ public class RecurringTransactionService : IRecurringTransactionService
         if (dto.Frequency == RecurrenceFrequency.Weekly && !dto.DayOfWeek.HasValue)
             return null;
 
+        var estimate = await EstimateAsync(userId, dto.Currency, dto.Amount);
+
         var recurringTransaction = new RecurringTransaction
         {
             UserId = userId,
-            Amount = dto.Amount,
+            Amount = estimate.BaseAmount,
+            Currency = estimate.Currency,
+            OriginalAmount = estimate.OriginalAmount,
             Type = dto.Type,
             Description = dto.Description,
             CategoryId = dto.CategoryId,
@@ -94,7 +112,7 @@ public class RecurringTransactionService : IRecurringTransactionService
             DayOfMonth = dto.DayOfMonth,
             DayOfWeek = dto.DayOfWeek,
             IsActive = true,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _timeProvider.GetUtcNow().UtcDateTime
         };
 
         _context.RecurringTransactions.Add(recurringTransaction);
@@ -112,7 +130,11 @@ public class RecurringTransactionService : IRecurringTransactionService
             return null;
 
         if (dto.Amount.HasValue)
-            recurringTransaction.Amount = dto.Amount.Value;
+        {
+            var estimate = await EstimateAsync(userId, recurringTransaction.Currency, dto.Amount.Value);
+            recurringTransaction.OriginalAmount = estimate.OriginalAmount;
+            recurringTransaction.Amount = estimate.BaseAmount;
+        }
 
         if (!string.IsNullOrEmpty(dto.Description))
             recurringTransaction.Description = dto.Description;
@@ -148,6 +170,8 @@ public class RecurringTransactionService : IRecurringTransactionService
         {
             Id = r.Id,
             Amount = r.Amount,
+            Currency = r.Currency,
+            OriginalAmount = r.OriginalAmount,
             Type = r.Type,
             TypeDescription = r.Type == TransactionType.Income ? "Receita" : "Despesa",
             Description = r.Description,
@@ -183,43 +207,8 @@ public class RecurringTransactionService : IRecurringTransactionService
         };
     }
 
-    private DateTime? CalculateNextGenerationDate(RecurringTransaction r)
-    {
-        if (!r.IsActive)
-            return null;
-
-        var today = DateTime.UtcNow.Date;
-        var baseDate = r.LastGeneratedDate?.Date ?? r.StartDate.Date;
-
-        if (baseDate > today)
-            return baseDate;
-
-        DateTime nextDate = r.Frequency switch
-        {
-            RecurrenceFrequency.Daily => baseDate.AddDays(1),
-            RecurrenceFrequency.Weekly => baseDate.AddDays(7),
-            RecurrenceFrequency.Monthly => baseDate.AddMonths(1),
-            RecurrenceFrequency.Yearly => baseDate.AddYears(1),
-            _ => baseDate
-        };
-
-        while (nextDate <= today)
-        {
-            nextDate = r.Frequency switch
-            {
-                RecurrenceFrequency.Daily => nextDate.AddDays(1),
-                RecurrenceFrequency.Weekly => nextDate.AddDays(7),
-                RecurrenceFrequency.Monthly => nextDate.AddMonths(1),
-                RecurrenceFrequency.Yearly => nextDate.AddYears(1),
-                _ => nextDate
-            };
-        }
-
-        if (r.EndDate.HasValue && nextDate > r.EndDate.Value)
-            return null;
-
-        return nextDate;
-    }
+    private DateTime? CalculateNextGenerationDate(RecurringTransaction r) =>
+        RecurrenceSchedule.GetNextOccurrence(r, _timeProvider.GetUtcNow().UtcDateTime);
 
     private IQueryable<RecurringTransaction> ApplySorting(
         IQueryable<RecurringTransaction> query,

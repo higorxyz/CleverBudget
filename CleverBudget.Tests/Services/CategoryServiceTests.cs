@@ -22,7 +22,7 @@ public class CategoryServiceTests : IDisposable
             .Options;
         _context = new AppDbContext(options);
 
-        _categoryService = new CategoryService(_context);
+        _categoryService = new CategoryService(_context, TimeProvider.System);
         _testUserId = Guid.NewGuid().ToString();
     }
 
@@ -339,6 +339,38 @@ public class CategoryServiceTests : IDisposable
 
         Assert.True(result.Items[0].IsDefault); // Padrão vem primeiro
         Assert.False(result.Items[1].IsDefault);
+    }
+
+    [Theory]
+    [InlineData("budget")]
+    [InlineData("goal")]
+    [InlineData("recurring")]
+    public async Task DeleteAsync_CategoryReferencedElsewhere_IsBlocked(string reference)
+    {
+        var category = new Category { UserId = _testUserId, Name = "Em uso", IsDefault = false, CreatedAt = DateTime.UtcNow };
+        _context.Categories.Add(category);
+        await _context.SaveChangesAsync();
+
+        switch (reference)
+        {
+            case "budget":
+                _context.Budgets.Add(new Budget { UserId = _testUserId, CategoryId = category.Id, Amount = 100m, Month = 11, Year = 2026, CreatedAt = DateTime.UtcNow });
+                break;
+            case "goal":
+                _context.Goals.Add(new Goal { UserId = _testUserId, CategoryId = category.Id, TargetAmount = 100m, Month = 11, Year = 2026, CreatedAt = DateTime.UtcNow });
+                break;
+            default:
+                _context.RecurringTransactions.Add(new RecurringTransaction
+                {
+                    UserId = _testUserId, CategoryId = category.Id, Amount = 10m, OriginalAmount = 10m, Description = "r",
+                    Frequency = CleverBudget.Core.Enums.RecurrenceFrequency.Daily, StartDate = DateTime.UtcNow, CreatedAt = DateTime.UtcNow
+                });
+                break;
+        }
+        await _context.SaveChangesAsync();
+
+        Assert.False(await _categoryService.DeleteAsync(category.Id, _testUserId));
+        Assert.True(await _context.Categories.AnyAsync(c => c.Id == category.Id));
     }
 
     public void Dispose()

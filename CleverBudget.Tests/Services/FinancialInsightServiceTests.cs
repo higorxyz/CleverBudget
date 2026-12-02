@@ -1,3 +1,5 @@
+using CleverBudget.Infrastructure.Notifications;
+using Microsoft.Extensions.Time.Testing;
 using CleverBudget.Core.DTOs;
 using CleverBudget.Core.Entities;
 using CleverBudget.Core.Enums;
@@ -12,6 +14,8 @@ namespace CleverBudget.Tests.Services;
 
 public class FinancialInsightServiceTests : IDisposable
 {
+    // Relógio fixo no meio do mês: os cenários não podem depender do dia em que os testes rodam.
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 15, 12, 0, 0, TimeSpan.Zero));
     private readonly AppDbContext _context;
     private readonly FinancialInsightService _service;
     private readonly string _userId = Guid.NewGuid().ToString();
@@ -25,7 +29,7 @@ public class FinancialInsightServiceTests : IDisposable
             .Options;
 
         _context = new AppDbContext(options);
-        _service = new FinancialInsightService(_context, NullLogger<FinancialInsightService>.Instance);
+        _service = new FinancialInsightService(_context, NullLogger<FinancialInsightService>.Instance, NullRealtimeNotifier.Instance, _time);
 
         _foodCategory = new Category
         {
@@ -35,7 +39,7 @@ public class FinancialInsightServiceTests : IDisposable
             Color = "#FFAA00",
             UserId = _userId,
             IsDefault = false,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
 
         _salaryCategory = new Category
@@ -46,7 +50,7 @@ public class FinancialInsightServiceTests : IDisposable
             Color = "#00AAFF",
             UserId = _userId,
             IsDefault = false,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         };
 
         _context.Categories.AddRange(_foodCategory, _salaryCategory);
@@ -142,7 +146,7 @@ public class FinancialInsightServiceTests : IDisposable
 
     private void SeedExpenseHistory()
     {
-        var today = DateTime.UtcNow;
+        var today = _time.GetUtcNow().UtcDateTime;
         var currentMonthStart = new DateTime(today.Year, today.Month, 1, 0, 0, 0, DateTimeKind.Utc);
 
         // Histórico de 4 meses com gasto moderado (R$ 120)
@@ -180,7 +184,7 @@ public class FinancialInsightServiceTests : IDisposable
 
     private void SeedBudget()
     {
-        var today = DateTime.UtcNow;
+        var today = _time.GetUtcNow().UtcDateTime;
         _context.Budgets.Add(new Budget
         {
             UserId = _userId,
@@ -189,7 +193,7 @@ public class FinancialInsightServiceTests : IDisposable
             Amount = 400m,
             Month = today.Month,
             Year = today.Year,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _time.GetUtcNow().UtcDateTime
         });
 
         _context.SaveChanges();
@@ -197,7 +201,7 @@ public class FinancialInsightServiceTests : IDisposable
 
     private void SeedIncomeHistory(bool dropCurrentMonth)
     {
-        var today = DateTime.UtcNow;
+        var today = _time.GetUtcNow().UtcDateTime;
         var currentMonthStart = new DateTime(today.Year, today.Month, 1, 0, 0, 0, DateTimeKind.Utc);
 
         // Receita histórica consistente de R$ 5.000

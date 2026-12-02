@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using CleverBudget.Infrastructure.Notifications;
 using CleverBudget.Core.Entities;
 using CleverBudget.Core.Enums;
 using CleverBudget.Infrastructure.Data;
@@ -21,7 +23,12 @@ public class ReportServiceTests : IDisposable
             .Options;
         _context = new AppDbContext(options);
 
-        _reportService = new ReportService(_context);
+        _reportService = new ReportService(
+            _context,
+            new BudgetService(_context, NullRealtimeNotifier.Instance, TimeProvider.System),
+            new FinancialInsightService(_context, NullLogger<FinancialInsightService>.Instance, NullRealtimeNotifier.Instance, TimeProvider.System),
+            NullRealtimeNotifier.Instance,
+            TimeProvider.System);
 
         _testUserId = Guid.NewGuid().ToString();
         _testCategory = new Category

@@ -4,7 +4,12 @@ namespace CleverBudget.Core.DTOs;
 
 public class CreateRecurringTransactionDto
 {
+    /// <summary>Valor na moeda informada em <see cref="Currency"/>.</summary>
     public decimal Amount { get; set; }
+
+    /// <summary>Moeda ISO 4217. Vazio = moeda principal. Cada ocorrência usa a cotação do dia em que é gerada.</summary>
+    public string? Currency { get; set; }
+
     public TransactionType Type { get; set; }
     public string Description { get; set; } = string.Empty;
     public int CategoryId { get; set; }
@@ -26,7 +31,13 @@ public class UpdateRecurringTransactionDto
 public class RecurringTransactionResponseDto
 {
     public int Id { get; set; }
+
+    /// <summary>Estimativa na moeda principal (cotação do momento do cadastro/edição).</summary>
     public decimal Amount { get; set; }
+
+    public string Currency { get; set; } = string.Empty;
+    public decimal OriginalAmount { get; set; }
+
     public TransactionType Type { get; set; }
     public string TypeDescription { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;

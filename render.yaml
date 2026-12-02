@@ -1,0 +1,58 @@
+# Render Blueprint — https://render.com/docs/blueprint-spec
+# Painel do Render → New → Blueprint → selecione este repositório.
+# Variáveis com "sync: false" são pedidas no momento da criação (ficam fora do Git).
+services:
+  - type: web
+    name: cleverbudget-api
+    runtime: docker
+    plan: free
+    # Mesma região do banco no Neon (AWS us-east-1) para minimizar a latência API ↔ banco.
+    region: virginia
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health/live
+    autoDeploy: true
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+
+      # Connection string do Neon (Dashboard → Connect → copie a URL "postgresql://...").
+      - key: DATABASE_URL
+        sync: false
+
+      # Chave de assinatura dos tokens JWT, gerada aleatoriamente pelo Render.
+      - key: JwtSettings__SecretKey
+        generateValue: true
+
+      # E-mail(s) que recebem o papel Admin (acesso aos backups). Separe por vírgula.
+      - key: Admin__Emails
+        sync: false
+
+      # Origens do front-end autorizadas no CORS (vazio = qualquer origem).
+      - key: Cors__AllowedOrigins
+        sync: false
+
+      # Brevo (e-mails transacionais, 300/dia grátis). Sem chave, e-mails ficam desativados.
+      - key: Brevo__ApiKey
+        sync: false
+      - key: Brevo__FromEmail
+        sync: false
+      - key: Brevo__FromName
+        value: CleverBudget
+      - key: Brevo__AppUrl
+        sync: false
+      - key: Brevo__SupportEmail
+        sync: false
+
+      # Cloudinary (fotos de perfil, plano gratuito). Sem chaves, o upload fica desativado.
+      - key: Cloudinary__CloudName
+        sync: false
+      - key: Cloudinary__ApiKey
+        sync: false
+      - key: Cloudinary__ApiSecret
+        sync: false
+
+      # O disco do plano gratuito é apagado a cada deploy: backups automáticos em disco ficam desligados.
+      # Para backups use POST /api/v2/backups?download=true (admin) ou o workflow .github/workflows/db-backup.yml.
+      - key: BackupSettings__EnableAutomaticBackups
+        value: "false"

@@ -1,229 +1,173 @@
+using System.Net.Http.Json;
+using System.Text.Json.Serialization;
 using CleverBudget.Core.Interfaces;
-using Microsoft.Extensions.Configuration;
+using CleverBudget.Core.Options;
+using CleverBudget.Infrastructure.Email;
 using Microsoft.Extensions.Logging;
-using sib_api_v3_sdk.Api;
-using sib_api_v3_sdk.Client;
-using sib_api_v3_sdk.Model;
+using Microsoft.Extensions.Options;
 
 namespace CleverBudget.Infrastructure.Services;
 
+/// <summary>
+/// Envio de e-mails transacionais pela API REST do Brevo (https://developers.brevo.com/reference/sendtransacemail).
+/// Sem <c>Brevo:ApiKey</c> configurada, nenhum e-mail é enviado e os métodos retornam <c>false</c>.
+/// </summary>
 public class EmailService : IEmailService
 {
-    private readonly IConfiguration _configuration;
+    public const string HttpClientName = "Brevo";
+    public static readonly Uri BrevoBaseAddress = new("https://api.brevo.com/v3/");
+
+    private readonly HttpClient _httpClient;
+    private readonly EmailOptions _options;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger<EmailService> _logger;
-    private readonly string _apiKey;
-    private readonly string _fromEmail;
-    private readonly string _fromName;
 
-    public EmailService(IConfiguration configuration, ILogger<EmailService> logger)
+    public EmailService(
+        HttpClient httpClient,
+        IOptions<EmailOptions> options,
+        TimeProvider timeProvider,
+        ILogger<EmailService> logger)
     {
-        _configuration = configuration;
+        _httpClient = httpClient;
+        _options = options.Value;
+        _timeProvider = timeProvider;
         _logger = logger;
-        // Usa apenas BREVO__APIKEY (dois underlines)
-        _apiKey = _configuration["Brevo:ApiKey"]
-            ?? Environment.GetEnvironmentVariable("BREVO__APIKEY")
-            ?? "";
-        _fromEmail = _configuration["Brevo:FromEmail"] ?? Environment.GetEnvironmentVariable("BREVO__FROMEMAIL") ?? "noreply@cleverbudget.com";
-        _fromName = _configuration["Brevo:FromName"] ?? Environment.GetEnvironmentVariable("BREVO__FROMNAME") ?? "CleverBudget";
 
-        if (string.IsNullOrEmpty(_apiKey))
-        {
-            _logger.LogWarning("⚠️ Brevo API Key não configurada! Emails não serão enviados.");
-        }
+        _httpClient.BaseAddress ??= BrevoBaseAddress;
     }
 
-    public async Task<bool> SendWelcomeEmailAsync(string toEmail, string userName)
-    {
-        var subject = "🎉 Bem-vindo ao CleverBudget!";
-        var htmlContent = $@"
-            <html>
-            <head>
-                <meta charset='UTF-8'>
-                <meta name='viewport' content='width=device-width, initial-scale=1.0'>
-                <title>Bem-vindo ao CleverBudget</title>
-            </head>
-            <body style='background: #f4f8fb; font-family: Arial, sans-serif; margin: 0; padding: 0;'>
-                <div style='max-width: 600px; margin: 40px auto; background: #fff; border-radius: 12px; box-shadow: 0 2px 8px #0001; overflow: hidden;'>
-                    <div style='background: #4A90E2; padding: 32px 0; text-align: center;'>
-                        <h1 style='color: #fff; margin: 0; font-size: 2.2em;'>CleverBudget</h1>
-                        <p style='color: #eaf6ff; margin: 0; font-size: 1.1em;'>Seu controle financeiro inteligente</p>
-                    </div>
-                    <div style='padding: 32px;'>
-                        <h2 style='color: #4A90E2;'>🎉 Bem-vindo, {userName}!</h2>
-                        <p>Estamos muito felizes em tê-lo(a) conosco! 🎊</p>
-                        <p>O CleverBudget é sua ferramenta completa para controle financeiro inteligente. Com ele, você pode:</p>
-                        <ul style='padding-left: 20px;'>
-                            <li>📊 Registrar receitas e despesas</li>
-                            <li>🎯 Definir metas financeiras</li>
-                            <li>📈 Gerar relatórios detalhados</li>
-                            <li>💡 Receber insights sobre seus gastos</li>
-                        </ul>
-                        <div style='text-align: center; margin: 40px 0;'>
-                            <a href='https://cleverbudget.up.railway.app/' style='background: #4A90E2; color: #fff; padding: 16px 36px; border-radius: 6px; text-decoration: none; font-size: 1.1em; font-weight: bold; box-shadow: 0 2px 8px #4A90E233;'>Começar Agora</a>
-                        </div>
-                        <p style='color: #888; font-size: 13px; margin-top: 32px;'>Se você não se cadastrou no CleverBudget, ignore este email.</p>
-                    </div>
-                    <div style='background: #f4f8fb; padding: 24px 32px; text-align: center; font-size: 13px; color: #888;'>
-                        <p style='margin: 0 0 8px 0;'>Dúvidas ou suporte? <a href='mailto:dev.higorxyz@gmail.com' style='color: #4A90E2; text-decoration: none;'>dev.higorxyz@gmail.com</a></p>
-                        <p style='margin: 0;'>
-                            <a href='https://github.com/higorxyz' style='color: #4A90E2; text-decoration: none;'>GitHub</a> |
-                            <a href='https://linkedin.com/in/higorbatista' style='color: #4A90E2; text-decoration: none;'>LinkedIn</a>
-                        </p>
-                        <p style='margin: 16px 0 0 0; color: #bbb;'>© {DateTime.Now.Year} CleverBudget</p>
-                    </div>
-                </div>
-            </body>
-            </html>
-        ";
+    private int CurrentYear => _timeProvider.GetUtcNow().Year;
 
-        return await SendEmailAsync(toEmail, subject, htmlContent);
-    }
+    public Task<bool> SendWelcomeEmailAsync(string toEmail, string userName, string? confirmationLink = null) =>
+        SendEmailAsync(
+            toEmail,
+            "🎉 Bem-vindo ao CleverBudget!",
+            EmailTemplates.Welcome(_options, userName, confirmationLink, CurrentYear));
 
-    public async Task<bool> SendGoalAlertEmailAsync(string toEmail, string userName, string categoryName, decimal currentAmount, decimal targetAmount, decimal percentage)
+    public Task<bool> SendEmailConfirmationAsync(string toEmail, string userName, string confirmationLink) =>
+        SendEmailAsync(
+            toEmail,
+            "✉️ Confirme seu e-mail no CleverBudget",
+            EmailTemplates.EmailConfirmation(_options, userName, confirmationLink, CurrentYear));
+
+    public Task<bool> SendPasswordResetAsync(string toEmail, string userName, string resetLink) =>
+        SendEmailAsync(
+            toEmail,
+            "🔑 Redefinição de senha do CleverBudget",
+            EmailTemplates.PasswordReset(_options, userName, resetLink, CurrentYear));
+
+    public Task<bool> SendGoalAlertEmailAsync(string toEmail, string userName, string categoryName, decimal currentAmount, decimal targetAmount, decimal percentage)
     {
-        var status = percentage >= 100 ? "excedida" : "próxima do limite";
         var emoji = percentage >= 100 ? "🚨" : "⚠️";
-        var color = percentage >= 100 ? "#E74C3C" : "#F39C12";
 
-        var subject = $"{emoji} Alerta de Meta: {categoryName}";
-        var htmlContent = $@"
-            <html>
-            <head>
-                <meta charset='UTF-8'>
-                <meta name='viewport' content='width=device-width, initial-scale=1.0'>
-                <title>Alerta de Meta</title>
-            </head>
-            <body style='background: #f4f8fb; font-family: Arial, sans-serif; margin: 0; padding: 0;'>
-                <div style='max-width: 600px; margin: 40px auto; background: #fff; border-radius: 12px; box-shadow: 0 2px 8px #0001; overflow: hidden;'>
-                    <div style='background: {color}; padding: 32px 0; text-align: center;'>
-                        <h1 style='color: #fff; margin: 0; font-size: 2.2em;'>CleverBudget</h1>
-                        <p style='color: #fff; margin: 0; font-size: 1.1em;'>Alerta de Meta</p>
-                    </div>
-                    <div style='padding: 32px;'>
-                        <h2 style='color: {color};'>{emoji} Alerta de Meta!</h2>
-                        <p>Olá <strong>{userName}</strong>,</p>
-                        <p>Sua meta para <strong>{categoryName}</strong> está {status}:</p>
-                        <div style='background: #f5f5f5; padding: 20px; border-radius: 5px; margin: 20px 0;'>
-                            <p style='margin: 5px 0;'><strong>Gasto atual:</strong> R$ {currentAmount:F2}</p>
-                            <p style='margin: 5px 0;'><strong>Meta estabelecida:</strong> R$ {targetAmount:F2}</p>
-                            <p style='margin: 5px 0;'><strong>Percentual:</strong> {percentage:F1}%</p>
-                            <div style='background: #ddd; height: 20px; border-radius: 10px; margin-top: 10px; overflow: hidden;'>
-                                <div style='background: {color}; height: 100%; width: {Math.Min(percentage, 100)}%;'></div>
-                            </div>
-                        </div>
-                        {(percentage >= 100 
-                            ? "<p style='color: #E74C3C; font-weight: bold;'>⚠️ Você ultrapassou sua meta! Considere revisar seus gastos.</p>" 
-                            : "<p style='color: #F39C12; font-weight: bold;'>⚠️ Atenção! Você está próximo do limite da sua meta.</p>")}
-                        <div style='text-align: center; margin: 40px 0;'>
-                            <a href='https://cleverbudget.up.railway.app/' style='background: {color}; color: #fff; padding: 14px 32px; border-radius: 6px; text-decoration: none; font-size: 1.1em; font-weight: bold; box-shadow: 0 2px 8px {color}33;'>Acessar CleverBudget</a>
-                        </div>
-                    </div>
-                    <div style='background: #f4f8fb; padding: 24px 32px; text-align: center; font-size: 13px; color: #888;'>
-                        <p style='margin: 0 0 8px 0;'>Dúvidas ou suporte? <a href='mailto:dev.higorxyz@gmail.com' style='color: {color}; text-decoration: none;'>dev.higorxyz@gmail.com</a></p>
-                        <p style='margin: 0;'>
-                            <a href='https://github.com/higorxyz' style='color: {color}; text-decoration: none;'>GitHub</a> |
-                            <a href='https://linkedin.com/in/higorbatista' style='color: {color}; text-decoration: none;'>LinkedIn</a>
-                        </p>
-                        <p style='margin: 16px 0 0 0; color: #bbb;'>© {DateTime.Now.Year} CleverBudget</p>
-                    </div>
-                </div>
-            </body>
-            </html>
-        ";
-
-        return await SendEmailAsync(toEmail, subject, htmlContent);
+        return SendEmailAsync(
+            toEmail,
+            $"{emoji} Alerta de meta: {categoryName}",
+            EmailTemplates.GoalAlert(_options, userName, categoryName, currentAmount, targetAmount, percentage, CurrentYear));
     }
 
-    public async Task<bool> SendMonthlyReportEmailAsync(string toEmail, string userName, byte[] pdfReport, string month, int year)
-    {
-        var subject = $"📊 Relatório Financeiro - {month}/{year}";
-        var htmlContent = $@"
-            <html>
-            <head>
-                <meta charset='UTF-8'>
-                <meta name='viewport' content='width=device-width, initial-scale=1.0'>
-                <title>Relatório Financeiro</title>
-            </head>
-            <body style='background: #f4f8fb; font-family: Arial, sans-serif; margin: 0; padding: 0;'>
-                <div style='max-width: 600px; margin: 40px auto; background: #fff; border-radius: 12px; box-shadow: 0 2px 8px #0001; overflow: hidden;'>
-                    <div style='background: #4A90E2; padding: 32px 0; text-align: center;'>
-                        <h1 style='color: #fff; margin: 0; font-size: 2.2em;'>CleverBudget</h1>
-                        <p style='color: #eaf6ff; margin: 0; font-size: 1.1em;'>Relatório Financeiro</p>
-                    </div>
-                    <div style='padding: 32px;'>
-                        <h2 style='color: #4A90E2;'>📊 Relatório Financeiro</h2>
-                        <p>Olá <strong>{userName}</strong>,</p>
-                        <p>Seu relatório financeiro de <strong>{month}/{year}</strong> está pronto!</p>
-                        <p>Confira no anexo deste email um resumo completo de suas movimentações financeiras:</p>
-                        <ul style='padding-left: 20px;'>
-                            <li>💰 Total de receitas e despesas</li>
-                            <li>📈 Gastos por categoria</li>
-                            <li>🎯 Status das suas metas</li>
-                            <li>💡 Insights sobre seus hábitos financeiros</li>
-                        </ul>
-                        <div style='text-align: center; margin: 40px 0;'>
-                            <a href='https://cleverbudget.up.railway.app/' style='background: #4A90E2; color: #fff; padding: 14px 32px; border-radius: 6px; text-decoration: none; font-size: 1.1em; font-weight: bold; box-shadow: 0 2px 8px #4A90E233;'>Ver Detalhes na Plataforma</a>
-                        </div>
-                        <p style='color: #888; font-size: 13px; margin-top: 32px;'>Este é um relatório automático gerado pelo CleverBudget.</p>
-                    </div>
-                    <div style='background: #f4f8fb; padding: 24px 32px; text-align: center; font-size: 13px; color: #888;'>
-                        <p style='margin: 0 0 8px 0;'>Dúvidas ou suporte? <a href='mailto:dev.higorxyz@gmail.com' style='color: #4A90E2; text-decoration: none;'>dev.higorxyz@gmail.com</a></p>
-                        <p style='margin: 0;'>
-                            <a href='https://github.com/higorxyz' style='color: #4A90E2; text-decoration: none;'>GitHub</a> |
-                            <a href='https://linkedin.com/in/higorbatista' style='color: #4A90E2; text-decoration: none;'>LinkedIn</a>
-                        </p>
-                        <p style='margin: 16px 0 0 0; color: #bbb;'>© {DateTime.Now.Year} CleverBudget</p>
-                    </div>
-                </div>
-            </body>
-            </html>
-        ";
+    public Task<bool> SendBudgetAlertEmailAsync(string toEmail, string categoryName, string? categoryIcon, decimal budgetAmount, decimal spent, decimal percentageUsed, string alertLevel, string currency = "BRL") =>
+        SendEmailAsync(
+            toEmail,
+            $"🚨 Alerta de orçamento — {alertLevel} do limite atingido",
+            EmailTemplates.BudgetAlert(_options, categoryName, categoryIcon, budgetAmount, spent, percentageUsed, alertLevel, CurrentYear, currency));
 
-        return await SendEmailAsync(toEmail, subject, htmlContent, pdfReport, $"relatorio-{month}-{year}.pdf");
-    }
+    public Task<bool> SendMonthlyReportEmailAsync(string toEmail, string userName, byte[] pdfReport, string month, int year) =>
+        SendEmailAsync(
+            toEmail,
+            $"📊 Relatório financeiro — {month}/{year}",
+            EmailTemplates.MonthlyReport(_options, userName, month, year, CurrentYear),
+            pdfReport,
+            $"relatorio-{month}-{year}.pdf");
+
+    public Task<bool> SendExportEmailAsync(string toEmail, string artifactName, byte[] payload) =>
+        SendEmailAsync(
+            toEmail,
+            $"Seu arquivo {artifactName} está pronto",
+            EmailTemplates.ExportReady(_options, artifactName, CurrentYear),
+            payload,
+            artifactName);
 
     public async Task<bool> SendEmailAsync(string toEmail, string subject, string htmlContent, byte[]? attachment = null, string? attachmentName = null)
     {
-        if (string.IsNullOrEmpty(_apiKey))
+        if (!_options.IsConfigured)
         {
-            _logger.LogWarning("⚠️ Brevo API Key não configurada! Emails não serão enviados.");
+            _logger.LogWarning("Brevo não configurado (Brevo__ApiKey); e-mail '{Subject}' não foi enviado.", subject);
             return false;
         }
+
+        if (string.IsNullOrWhiteSpace(toEmail))
+        {
+            _logger.LogWarning("Destinatário vazio; e-mail '{Subject}' não foi enviado.", subject);
+            return false;
+        }
+
+        var payload = new BrevoEmailRequest
+        {
+            Sender = new BrevoContact(_options.FromEmail, _options.FromName),
+            To = [new BrevoContact(toEmail, null)],
+            Subject = subject,
+            HtmlContent = htmlContent,
+            Attachment = attachment is { Length: > 0 } && !string.IsNullOrWhiteSpace(attachmentName)
+                ? [new BrevoAttachment(Convert.ToBase64String(attachment), attachmentName)]
+                : null
+        };
 
         try
         {
-            Configuration.Default.ApiKey["api-key"] = _apiKey;
-
-            var apiInstance = new TransactionalEmailsApi();
-            var sendSmtpEmail = new SendSmtpEmail
+            using var request = new HttpRequestMessage(HttpMethod.Post, "smtp/email")
             {
-                Sender = new SendSmtpEmailSender(_fromName, _fromEmail),
-                To = new List<SendSmtpEmailTo> { new SendSmtpEmailTo(toEmail) },
-                Subject = subject,
-                HtmlContent = htmlContent
+                Content = JsonContent.Create(payload)
             };
+            request.Headers.Add("api-key", _options.ApiKey);
 
-            if (attachment != null && !string.IsNullOrEmpty(attachmentName))
+            using var response = await _httpClient.SendAsync(request);
+
+            if (!response.IsSuccessStatusCode)
             {
-                sendSmtpEmail.Attachment = new List<SendSmtpEmailAttachment>
-                {
-                    new SendSmtpEmailAttachment
-                    {
-                        Content = attachment,
-                        Name = attachmentName
-                    }
-                };
+                var error = await response.Content.ReadAsStringAsync();
+                _logger.LogError(
+                    "Brevo recusou o e-mail '{Subject}': {StatusCode} {Error}",
+                    subject,
+                    (int)response.StatusCode,
+                    error);
+                return false;
             }
 
-            var result = await apiInstance.SendTransacEmailAsync(sendSmtpEmail);
-            
-            _logger.LogInformation($"✅ Email enviado com sucesso para {toEmail} | MessageId: {result.MessageId}");
+            _logger.LogInformation("E-mail '{Subject}' enviado.", subject);
             return true;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
-            _logger.LogError(ex, $"❌ Erro ao enviar email para {toEmail}");
+            _logger.LogError(ex, "Falha de rede ao enviar o e-mail '{Subject}'.", subject);
             return false;
         }
     }
+
+    private sealed class BrevoEmailRequest
+    {
+        [JsonPropertyName("sender")]
+        public required BrevoContact Sender { get; init; }
+
+        [JsonPropertyName("to")]
+        public required BrevoContact[] To { get; init; }
+
+        [JsonPropertyName("subject")]
+        public required string Subject { get; init; }
+
+        [JsonPropertyName("htmlContent")]
+        public required string HtmlContent { get; init; }
+
+        [JsonPropertyName("attachment")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public BrevoAttachment[]? Attachment { get; init; }
+    }
+
+    private sealed record BrevoContact(
+        [property: JsonPropertyName("email")] string Email,
+        [property: JsonPropertyName("name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name);
+
+    private sealed record BrevoAttachment(
+        [property: JsonPropertyName("content")] string Content,
+        [property: JsonPropertyName("name")] string Name);
 }

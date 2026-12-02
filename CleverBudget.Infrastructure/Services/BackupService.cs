@@ -7,7 +7,9 @@ using CleverBudget.Core.DTOs;
 using CleverBudget.Core.Entities;
 using CleverBudget.Core.Enums;
 using CleverBudget.Core.Interfaces;
+using CleverBudget.Core.Money;
 using CleverBudget.Core.Options;
+using CleverBudget.Infrastructure.Backups;
 using CleverBudget.Infrastructure.Data;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -23,14 +25,17 @@ public class BackupService : IBackupService
     private readonly ILogger<BackupService> _logger;
     private readonly BackupOptions _options;
     private readonly IHostEnvironment _environment;
+    private readonly TimeProvider _timeProvider;
     private readonly JsonSerializerOptions _serializerOptions;
 
     public BackupService(
         AppDbContext context,
         IOptions<BackupOptions> options,
         ILogger<BackupService> logger,
-        IHostEnvironment environment)
+        IHostEnvironment environment,
+        TimeProvider timeProvider)
     {
+        _timeProvider = timeProvider;
         _context = context;
         _logger = logger;
         _options = options.Value;
@@ -48,7 +53,7 @@ public class BackupService : IBackupService
         var snapshot = new DatabaseSnapshot
         {
             Version = DatabaseSnapshot.CurrentVersion,
-            GeneratedAtUtc = DateTime.UtcNow,
+            GeneratedAtUtc = _timeProvider.GetUtcNow().UtcDateTime,
             Users = await _context.Users.AsNoTracking()
                 .Select(u => new UserSnapshot
                 {
@@ -70,6 +75,7 @@ public class BackupService : IBackupService
                     FirstName = u.FirstName,
                     LastName = u.LastName,
                     PhotoUrl = u.PhotoUrl,
+                    BaseCurrency = u.BaseCurrency,
                     CreatedAt = u.CreatedAt
                 })
                 .ToListAsync(cancellationToken),
@@ -134,7 +140,10 @@ public class BackupService : IBackupService
                     Icon = c.Icon,
                     Color = c.Color,
                     IsDefault = c.IsDefault,
-                    CreatedAt = c.CreatedAt
+                    CreatedAt = c.CreatedAt,
+                    Kind = c.Kind,
+                    Segment = c.Segment,
+                    Tags = c.Tags
                 })
                 .ToListAsync(cancellationToken),
             Transactions = await _context.Transactions.AsNoTracking()
@@ -143,6 +152,9 @@ public class BackupService : IBackupService
                     Id = t.Id,
                     UserId = t.UserId,
                     Amount = t.Amount,
+                    Currency = t.Currency,
+                    OriginalAmount = t.OriginalAmount,
+                    ExchangeRate = t.ExchangeRate,
                     Type = t.Type,
                     Description = t.Description,
                     CategoryId = t.CategoryId,
@@ -186,6 +198,8 @@ public class BackupService : IBackupService
                     Id = r.Id,
                     UserId = r.UserId,
                     Amount = r.Amount,
+                    Currency = r.Currency,
+                    OriginalAmount = r.OriginalAmount,
                     Type = r.Type,
                     Description = r.Description,
                     CategoryId = r.CategoryId,
@@ -198,6 +212,30 @@ public class BackupService : IBackupService
                     LastGeneratedDate = r.LastGeneratedDate,
                     CreatedAt = r.CreatedAt
                 })
+                .ToListAsync(cancellationToken),
+            FinancialInsights = await _context.FinancialInsights.AsNoTracking()
+                .Select(f => new FinancialInsightSnapshot
+                {
+                    Id = f.Id,
+                    UserId = f.UserId,
+                    Category = f.Category,
+                    Severity = f.Severity,
+                    Title = f.Title,
+                    Summary = f.Summary,
+                    Recommendation = f.Recommendation,
+                    ImpactAmount = f.ImpactAmount,
+                    BenchmarkAmount = f.BenchmarkAmount,
+                    GeneratedAt = f.GeneratedAt,
+                    StartDate = f.StartDate,
+                    EndDate = f.EndDate,
+                    CategoryId = f.CategoryId,
+                    IncludeIncomeInsights = f.IncludeIncomeInsights,
+                    IncludeExpenseInsights = f.IncludeExpenseInsights,
+                    DataPointsJson = f.DataPointsJson
+                })
+                .ToListAsync(cancellationToken),
+            UserAchievements = await _context.UserAchievements.AsNoTracking()
+                .Select(a => new UserAchievementSnapshot { UserId = a.UserId, Code = a.Code, UnlockedAt = a.UnlockedAt })
                 .ToListAsync(cancellationToken)
         };
 
@@ -237,9 +275,14 @@ public class BackupService : IBackupService
             throw new InvalidOperationException("Arquivo de backup corrompido ou incompatível");
         }
 
-        if (snapshot.Version != DatabaseSnapshot.CurrentVersion)
+        if (snapshot.Version > DatabaseSnapshot.CurrentVersion)
         {
-            _logger.LogWarning("⚠️ Versão de backup diferente da versão atual ({BackupVersion} != {CurrentVersion})", snapshot.Version, DatabaseSnapshot.CurrentVersion);
+            throw new InvalidOperationException($"Backup gerado por uma versão mais nova do CleverBudget (v{snapshot.Version}); atualize a aplicação antes de restaurar.");
+        }
+
+        if (snapshot.Version < DatabaseSnapshot.CurrentVersion)
+        {
+            _logger.LogInformation("Restaurando backup v{BackupVersion} (atual: v{CurrentVersion}); campos novos receberão valores padrão.", snapshot.Version, DatabaseSnapshot.CurrentVersion);
         }
 
         using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
@@ -256,6 +299,7 @@ public class BackupService : IBackupService
             if (!restoreIdentityData)
             {
                 var requiredUserIds = snapshot.Categories.Select(c => c.UserId)
+                    .Concat(snapshot.FinancialInsights.Select(f => f.UserId))
                     .Concat(snapshot.Budgets.Select(b => b.UserId))
                     .Concat(snapshot.Goals.Select(g => g.UserId))
                     .Concat(snapshot.RecurringTransactions.Select(r => r.UserId))
@@ -331,7 +375,7 @@ public class BackupService : IBackupService
             return Task.CompletedTask;
         }
 
-        var threshold = DateTime.UtcNow.AddDays(-_options.RetentionDays);
+        var threshold = _timeProvider.GetUtcNow().UtcDateTime.AddDays(-_options.RetentionDays);
         foreach (var file in Directory.GetFiles(directory, "cleverbudget-backup-*.json.gz"))
         {
             if (cancellationToken.IsCancellationRequested)
@@ -368,6 +412,9 @@ public class BackupService : IBackupService
             _context.RoleClaims.RemoveRange(_context.RoleClaims);
         }
 
+        _context.FinancialInsights.RemoveRange(_context.FinancialInsights);
+        _context.UserAchievements.RemoveRange(_context.UserAchievements);
+        _context.RefreshTokens.RemoveRange(_context.RefreshTokens);
         _context.Transactions.RemoveRange(_context.Transactions);
         _context.RecurringTransactions.RemoveRange(_context.RecurringTransactions);
         _context.Budgets.RemoveRange(_context.Budgets);
@@ -420,6 +467,7 @@ public class BackupService : IBackupService
                 FirstName = u.FirstName,
                 LastName = u.LastName,
                 PhotoUrl = u.PhotoUrl,
+                BaseCurrency = string.IsNullOrWhiteSpace(u.BaseCurrency) ? Currencies.Default : u.BaseCurrency,
                 CreatedAt = u.CreatedAt
             }).ToList();
 
@@ -509,7 +557,10 @@ public class BackupService : IBackupService
                 Icon = c.Icon,
                 Color = c.Color,
                 IsDefault = c.IsDefault,
-                CreatedAt = c.CreatedAt
+                CreatedAt = c.CreatedAt,
+                Kind = c.Kind,
+                Segment = c.Segment,
+                Tags = string.IsNullOrWhiteSpace(c.Tags) ? "[]" : c.Tags
             }).ToList();
 
             _context.Categories.AddRange(categories);
@@ -560,6 +611,8 @@ public class BackupService : IBackupService
                 Id = r.Id,
                 UserId = r.UserId,
                 Amount = r.Amount,
+                Currency = string.IsNullOrWhiteSpace(r.Currency) ? Currencies.Default : r.Currency,
+                OriginalAmount = r.OriginalAmount ?? r.Amount,
                 Type = r.Type,
                 Description = r.Description,
                 CategoryId = r.CategoryId,
@@ -583,6 +636,9 @@ public class BackupService : IBackupService
                 Id = t.Id,
                 UserId = t.UserId,
                 Amount = t.Amount,
+                Currency = string.IsNullOrWhiteSpace(t.Currency) ? Currencies.Default : t.Currency,
+                OriginalAmount = t.OriginalAmount ?? t.Amount,
+                ExchangeRate = t.ExchangeRate ?? 1m,
                 Type = t.Type,
                 Description = t.Description,
                 CategoryId = t.CategoryId,
@@ -593,10 +649,42 @@ public class BackupService : IBackupService
             _context.Transactions.AddRange(transactions);
         }
 
-        if (snapshot.Categories.Count > 0 || snapshot.Budgets.Count > 0 || snapshot.Goals.Count > 0 || snapshot.RecurringTransactions.Count > 0 || snapshot.Transactions.Count > 0)
+        if (snapshot.FinancialInsights.Count > 0)
         {
-            await _context.SaveChangesAsync(cancellationToken);
+            var insights = snapshot.FinancialInsights.Select(f => new FinancialInsightRecord
+            {
+                Id = f.Id,
+                UserId = f.UserId,
+                Category = f.Category,
+                Severity = f.Severity,
+                Title = f.Title,
+                Summary = f.Summary,
+                Recommendation = f.Recommendation,
+                ImpactAmount = f.ImpactAmount,
+                BenchmarkAmount = f.BenchmarkAmount,
+                GeneratedAt = f.GeneratedAt,
+                StartDate = f.StartDate,
+                EndDate = f.EndDate,
+                CategoryId = f.CategoryId,
+                IncludeIncomeInsights = f.IncludeIncomeInsights,
+                IncludeExpenseInsights = f.IncludeExpenseInsights,
+                DataPointsJson = f.DataPointsJson
+            }).ToList();
+
+            _context.FinancialInsights.AddRange(insights);
         }
+
+        if (snapshot.UserAchievements.Count > 0)
+        {
+            _context.UserAchievements.AddRange(snapshot.UserAchievements.Select(a => new UserAchievement
+            {
+                UserId = a.UserId,
+                Code = a.Code,
+                UnlockedAt = a.UnlockedAt
+            }));
+        }
+
+        await _context.SaveChangesAsync(cancellationToken);
     }
 
     private async Task ResetSequencesAsync(CancellationToken cancellationToken)
@@ -606,169 +694,15 @@ public class BackupService : IBackupService
             return;
         }
 
-        var tables = new[] { "Categories", "Budgets", "Goals", "RecurringTransactions", "Transactions" };
+        var tables = new[]
+        {
+            "Categories", "Budgets", "Goals", "RecurringTransactions", "Transactions",
+            "FinancialInsights", "UserAchievements", "AspNetRoleClaims", "AspNetUserClaims"
+        };
         foreach (var table in tables)
         {
             var sql = $"SELECT setval(pg_get_serial_sequence('\"{table}\"','\"Id\"'), COALESCE((SELECT MAX(\"Id\") FROM \"{table}\"), 1))";
             await _context.Database.ExecuteSqlRawAsync(sql, cancellationToken);
         }
-    }
-
-    private sealed class DatabaseSnapshot
-    {
-    public const int CurrentVersion = 2;
-
-        public int Version { get; set; } = CurrentVersion;
-        public DateTime GeneratedAtUtc { get; set; }
-        public List<UserSnapshot> Users { get; set; } = new();
-        public List<RoleSnapshot> Roles { get; set; } = new();
-        public List<UserRoleSnapshot> UserRoles { get; set; } = new();
-        public List<UserClaimSnapshot> UserClaims { get; set; } = new();
-        public List<UserLoginSnapshot> UserLogins { get; set; } = new();
-        public List<UserTokenSnapshot> UserTokens { get; set; } = new();
-        public List<RoleClaimSnapshot> RoleClaims { get; set; } = new();
-        public List<CategorySnapshot> Categories { get; set; } = new();
-        public List<TransactionSnapshot> Transactions { get; set; } = new();
-        public List<GoalSnapshot> Goals { get; set; } = new();
-        public List<BudgetSnapshot> Budgets { get; set; } = new();
-        public List<RecurringTransactionSnapshot> RecurringTransactions { get; set; } = new();
-    }
-
-    private sealed class UserSnapshot
-    {
-        public string Id { get; set; } = string.Empty;
-        public string? UserName { get; set; }
-        public string? NormalizedUserName { get; set; }
-        public string? Email { get; set; }
-        public string? NormalizedEmail { get; set; }
-        public bool EmailConfirmed { get; set; }
-        public string? PasswordHash { get; set; }
-        public string? SecurityStamp { get; set; }
-        public string? ConcurrencyStamp { get; set; }
-        public string? PhoneNumber { get; set; }
-        public bool PhoneNumberConfirmed { get; set; }
-        public bool TwoFactorEnabled { get; set; }
-        public DateTimeOffset? LockoutEnd { get; set; }
-        public bool LockoutEnabled { get; set; }
-        public int AccessFailedCount { get; set; }
-        public string FirstName { get; set; } = string.Empty;
-        public string LastName { get; set; } = string.Empty;
-        public string? PhotoUrl { get; set; }
-        public DateTime CreatedAt { get; set; }
-    }
-
-    private sealed class RoleSnapshot
-    {
-        public string Id { get; set; } = string.Empty;
-        public string? Name { get; set; }
-        public string? NormalizedName { get; set; }
-        public string? ConcurrencyStamp { get; set; }
-    }
-
-    private sealed class RoleClaimSnapshot
-    {
-        public int Id { get; set; }
-        public string RoleId { get; set; } = string.Empty;
-        public string? ClaimType { get; set; }
-        public string? ClaimValue { get; set; }
-    }
-
-    private sealed class UserRoleSnapshot
-    {
-        public string UserId { get; set; } = string.Empty;
-        public string RoleId { get; set; } = string.Empty;
-    }
-
-    private sealed class UserClaimSnapshot
-    {
-        public int Id { get; set; }
-        public string UserId { get; set; } = string.Empty;
-        public string? ClaimType { get; set; }
-        public string? ClaimValue { get; set; }
-    }
-
-    private sealed class UserLoginSnapshot
-    {
-        public string LoginProvider { get; set; } = string.Empty;
-        public string ProviderKey { get; set; } = string.Empty;
-        public string? ProviderDisplayName { get; set; }
-        public string UserId { get; set; } = string.Empty;
-    }
-
-    private sealed class UserTokenSnapshot
-    {
-        public string UserId { get; set; } = string.Empty;
-        public string LoginProvider { get; set; } = string.Empty;
-        public string Name { get; set; } = string.Empty;
-        public string? Value { get; set; }
-    }
-
-    private sealed class CategorySnapshot
-    {
-        public int Id { get; set; }
-        public string UserId { get; set; } = string.Empty;
-        public string Name { get; set; } = string.Empty;
-        public string? Icon { get; set; }
-        public string? Color { get; set; }
-        public bool IsDefault { get; set; }
-        public DateTime CreatedAt { get; set; }
-    }
-
-    private sealed class TransactionSnapshot
-    {
-        public int Id { get; set; }
-        public string UserId { get; set; } = string.Empty;
-        public decimal Amount { get; set; }
-        public TransactionType Type { get; set; }
-        public string Description { get; set; } = string.Empty;
-        public int CategoryId { get; set; }
-        public DateTime Date { get; set; }
-        public DateTime CreatedAt { get; set; }
-    }
-
-    private sealed class GoalSnapshot
-    {
-        public int Id { get; set; }
-        public string UserId { get; set; } = string.Empty;
-        public int CategoryId { get; set; }
-        public decimal TargetAmount { get; set; }
-        public int Month { get; set; }
-        public int Year { get; set; }
-        public DateTime CreatedAt { get; set; }
-    }
-
-    private sealed class BudgetSnapshot
-    {
-        public int Id { get; set; }
-        public string UserId { get; set; } = string.Empty;
-        public int CategoryId { get; set; }
-        public decimal Amount { get; set; }
-        public int Month { get; set; }
-        public int Year { get; set; }
-        public bool AlertAt50Percent { get; set; }
-        public bool AlertAt80Percent { get; set; }
-        public bool AlertAt100Percent { get; set; }
-        public bool Alert50Sent { get; set; }
-        public bool Alert80Sent { get; set; }
-        public bool Alert100Sent { get; set; }
-        public DateTime CreatedAt { get; set; }
-    }
-
-    private sealed class RecurringTransactionSnapshot
-    {
-        public int Id { get; set; }
-        public string UserId { get; set; } = string.Empty;
-        public decimal Amount { get; set; }
-        public TransactionType Type { get; set; }
-        public string Description { get; set; } = string.Empty;
-        public int CategoryId { get; set; }
-        public RecurrenceFrequency Frequency { get; set; }
-        public DateTime StartDate { get; set; }
-        public DateTime? EndDate { get; set; }
-        public int? DayOfMonth { get; set; }
-        public DayOfWeek? DayOfWeek { get; set; }
-        public bool IsActive { get; set; }
-        public DateTime? LastGeneratedDate { get; set; }
-        public DateTime CreatedAt { get; set; }
     }
 }

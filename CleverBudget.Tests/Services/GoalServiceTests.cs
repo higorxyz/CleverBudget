@@ -23,7 +23,7 @@ public class GoalServiceTests : IDisposable
             .Options;
         _context = new AppDbContext(options);
 
-        _goalService = new GoalService(_context);
+        _goalService = new GoalService(_context, TimeProvider.System);
 
         _testUserId = Guid.NewGuid().ToString();
         _testCategory = new Category

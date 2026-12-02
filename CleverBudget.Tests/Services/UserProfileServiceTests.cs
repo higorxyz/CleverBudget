@@ -1,3 +1,7 @@
+using CleverBudget.Tests.TestDoubles;
+using Microsoft.EntityFrameworkCore;
+using CleverBudget.Infrastructure.Data;
+using CleverBudget.Infrastructure.Security;
 using CleverBudget.Core.Entities;
 using CleverBudget.Infrastructure.Services;
 using Microsoft.AspNetCore.Identity;
@@ -13,6 +17,8 @@ public class UserProfileServiceTests : IDisposable
 {
     private readonly Mock<UserManager<User>> _mockUserManager;
     private readonly Mock<ILogger<UserProfileService>> _mockLogger;
+    private readonly Mock<IRefreshTokenService> _refreshTokensMock;
+    private readonly AppDbContext _context;
     private readonly UserProfileService _service;
     private const string TestUserId = "test-user-id";
     public UserProfileServiceTests()
@@ -29,7 +35,9 @@ public class UserProfileServiceTests : IDisposable
             new Mock<IServiceProvider>().Object,
             new Mock<ILogger<UserManager<User>>>().Object);
         _mockLogger = new Mock<ILogger<UserProfileService>>();
-        _service = new UserProfileService(_mockUserManager.Object, _mockLogger.Object);
+        _refreshTokensMock = new Mock<IRefreshTokenService>();
+        _context = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        _service = new UserProfileService(_mockUserManager.Object, _refreshTokensMock.Object, _context, new FakeExchangeRateService(), _mockLogger.Object);
     }
 
     [Fact]
@@ -172,6 +180,8 @@ public class UserProfileServiceTests : IDisposable
 
         // Assert
         Assert.True(result.Success);
+        // Senha nova encerra as sessões abertas em outros dispositivos.
+        _refreshTokensMock.Verify(r => r.RevokeAllAsync(TestUserId), Times.Once);
     }
 
     [Fact]

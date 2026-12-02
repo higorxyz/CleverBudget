@@ -19,7 +19,9 @@ namespace CleverBudget.Api.Controllers;
 [ApiVersion("2.0")]
 [ApiController]
 [Route("api/v{version:apiVersion}/[controller]")]
-[Authorize]
+[Authorize(Policy = AdminOptions.PolicyName)]
+[ProducesResponseType(StatusCodes.Status401Unauthorized)]
+[ProducesResponseType(StatusCodes.Status403Forbidden)]
 public class BackupsController : ControllerBase
 {
     private static readonly Regex SafeFileNameRegex = new("^[a-z0-9\\-_.]+$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -89,9 +91,9 @@ public class BackupsController : ControllerBase
     }
 
     [HttpGet("{fileName}")]
-    [ProducesResponseType(typeof(FileContentResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> DownloadBackup(string fileName, CancellationToken cancellationToken = default)
+    public IActionResult DownloadBackup(string fileName)
     {
         if (!IsSafeFileName(fileName))
         {
@@ -106,12 +108,7 @@ public class BackupsController : ControllerBase
             return NotFound();
         }
 
-        await using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        await using var memory = new MemoryStream();
-        await stream.CopyToAsync(memory, cancellationToken);
-        memory.Position = 0;
-
-        return File(memory.ToArray(), "application/gzip", fileName);
+        return PhysicalFile(Path.GetFullPath(fullPath), "application/gzip", fileName);
     }
 
     [HttpPost("restore")]

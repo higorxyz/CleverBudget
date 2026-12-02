@@ -1,9 +1,10 @@
-using System;
-using System.IO;
 using CleverBudget.Core.DTOs;
+using CleverBudget.Core.Entities;
 using CleverBudget.Core.Interfaces;
+using CleverBudget.Infrastructure.Data;
 using CleverBudget.Infrastructure.Services;
-using Microsoft.Extensions.Logging;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
 
@@ -11,125 +12,86 @@ namespace CleverBudget.Tests.Services;
 
 public class ExportDeliveryServiceTests : IDisposable
 {
-    private readonly Mock<IEmailService> _emailServiceMock;
-    private readonly Mock<ILogger<ExportDeliveryService>> _loggerMock;
+    private const string Artifact = "relatorio.pdf";
+
+    private readonly AppDbContext _context;
+    private readonly Mock<IEmailService> _emailServiceMock = new();
     private readonly ExportDeliveryService _service;
-    private readonly string _userId = "user-123";
-    private readonly string _artifact = "relatorio.pdf";
 
     public ExportDeliveryServiceTests()
     {
-        _emailServiceMock = new Mock<IEmailService>();
-        _loggerMock = new Mock<ILogger<ExportDeliveryService>>();
-        _service = new ExportDeliveryService(_emailServiceMock.Object, _loggerMock.Object);
+        _context = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options);
+
+        _service = new ExportDeliveryService(_emailServiceMock.Object, _context, NullLogger<ExportDeliveryService>.Instance);
     }
 
     [Fact]
     public async Task DeliverAsync_DownloadMode_ReturnsNoDelivery()
     {
-        var options = new ExportRequestOptions
-        {
-            DeliveryMode = ExportDeliveryMode.Download
-        };
-
-        var result = await _service.DeliverAsync(_userId, _artifact, Array.Empty<byte>(), options);
+        var result = await _service.DeliverAsync("any", Artifact, [1, 2, 3], new ExportRequestOptions { DeliveryMode = ExportDeliveryMode.Download });
 
         Assert.False(result.Delivered);
         Assert.Equal(ExportDeliveryMode.Download, result.Mode);
         Assert.Contains("Nenhuma entrega", result.Message);
-        _emailServiceMock.Verify(e => e.SendEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<string>()), Times.Never);
+        _emailServiceMock.VerifyNoOtherCalls();
     }
 
     [Fact]
-    public async Task DeliverAsync_EmailModeWithoutAddress_ReturnsFailure()
+    public async Task DeliverAsync_EmailMode_SendsToAccountEmailFromDatabase()
     {
-        var options = new ExportRequestOptions
-        {
-            DeliveryMode = ExportDeliveryMode.Email,
-            Email = null
-        };
-
-        var result = await _service.DeliverAsync(_userId, _artifact, Array.Empty<byte>(), options);
-
-        Assert.False(result.Delivered);
-        Assert.Equal(ExportDeliveryMode.Email, result.Mode);
-        Assert.Equal("Email do destinatário não informado.", result.Message);
-        _emailServiceMock.Verify(e => e.SendEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<string>()), Times.Never);
-    }
-
-    [Fact]
-    public async Task DeliverAsync_EmailMode_SuccessfullySendsAttachment()
-    {
-        _emailServiceMock
-            .Setup(e => e.SendEmailAsync("user@example.com", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<string>()))
-            .ReturnsAsync(true);
-
-        var options = new ExportRequestOptions
-        {
-            DeliveryMode = ExportDeliveryMode.Email,
-            Email = "user@example.com"
-        };
-
+        var user = await SeedUserAsync("owner@example.com", confirmed: true);
         var payload = new byte[] { 1, 2, 3 };
+        _emailServiceMock.Setup(e => e.SendExportEmailAsync("owner@example.com", Artifact, payload)).ReturnsAsync(true);
 
-        var result = await _service.DeliverAsync(_userId, _artifact, payload, options);
+        var result = await _service.DeliverAsync(user.Id, Artifact, payload, new ExportRequestOptions { DeliveryMode = ExportDeliveryMode.Email });
 
         Assert.True(result.Delivered);
-        Assert.Equal(ExportDeliveryMode.Email, result.Mode);
-        Assert.Equal("Arquivo enviado por email.", result.Message);
-        _emailServiceMock.Verify(e => e.SendEmailAsync("user@example.com", It.IsAny<string>(), It.IsAny<string>(), payload, _artifact), Times.Once);
+        Assert.Equal("Arquivo enviado para o e-mail da sua conta.", result.Message);
+        _emailServiceMock.Verify(e => e.SendExportEmailAsync("owner@example.com", Artifact, payload), Times.Once);
+    }
+
+    [Fact]
+    public async Task DeliverAsync_EmailMode_UnconfirmedEmail_DoesNotSend()
+    {
+        var user = await SeedUserAsync("pending@example.com", confirmed: false);
+
+        var result = await _service.DeliverAsync(user.Id, Artifact, [1], new ExportRequestOptions { DeliveryMode = ExportDeliveryMode.Email });
+
+        Assert.False(result.Delivered);
+        Assert.Equal("Confirme seu e-mail para receber exportações por e-mail.", result.Message);
+        _emailServiceMock.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task DeliverAsync_EmailMode_UnknownUser_ReturnsFailure()
+    {
+        var result = await _service.DeliverAsync("missing", Artifact, [1], new ExportRequestOptions { DeliveryMode = ExportDeliveryMode.Email });
+
+        Assert.False(result.Delivered);
+        Assert.Equal("A conta não possui e-mail cadastrado.", result.Message);
     }
 
     [Fact]
     public async Task DeliverAsync_EmailMode_WhenSendFails_ReturnsFailureMessage()
     {
-        _emailServiceMock
-            .Setup(e => e.SendEmailAsync("user@example.com", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<string>()))
-            .ReturnsAsync(false);
+        var user = await SeedUserAsync("owner@example.com", confirmed: true);
+        _emailServiceMock.Setup(e => e.SendExportEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<byte[]>())).ReturnsAsync(false);
 
-        var options = new ExportRequestOptions
-        {
-            DeliveryMode = ExportDeliveryMode.Email,
-            Email = "user@example.com"
-        };
-
-        var result = await _service.DeliverAsync(_userId, _artifact, Array.Empty<byte>(), options);
+        var result = await _service.DeliverAsync(user.Id, Artifact, [], new ExportRequestOptions { DeliveryMode = ExportDeliveryMode.Email });
 
         Assert.False(result.Delivered);
-        Assert.Equal(ExportDeliveryMode.Email, result.Mode);
-        Assert.Equal("Falha ao enviar email com o arquivo.", result.Message);
-    _emailServiceMock.Verify(e => e.SendEmailAsync("user@example.com", It.IsAny<string>(), It.IsAny<string>(), It.Is<byte[]>(p => p.Length == 0), _artifact), Times.Once);
+        Assert.Equal("Falha ao enviar e-mail com o arquivo.", result.Message);
     }
 
-    [Fact]
-    public async Task DeliverAsync_SignedLinkMode_PersistsFileAndReturnsLocation()
+    private async Task<User> SeedUserAsync(string email, bool confirmed)
     {
-        var options = new ExportRequestOptions
-        {
-            DeliveryMode = ExportDeliveryMode.SignedLink
-        };
-
-        var payload = new byte[] { 10, 20, 30 };
-
-        var result = await _service.DeliverAsync(_userId, _artifact, payload, options);
-
-        Assert.True(result.Delivered);
-        Assert.Equal(ExportDeliveryMode.SignedLink, result.Mode);
-        Assert.Equal("Arquivo disponível para download protegido.", result.Message);
-        Assert.NotNull(result.Location);
-
-        var fileName = Path.GetFileName(result.Location);
-        var expectedPath = Path.Combine(AppContext.BaseDirectory, "Backups", "Exports", fileName);
-        Assert.True(File.Exists(expectedPath));
-        Assert.Equal(payload, await File.ReadAllBytesAsync(expectedPath));
+        var user = new User { Id = Guid.NewGuid().ToString(), Email = email, UserName = email, EmailConfirmed = confirmed, CreatedAt = DateTime.UtcNow };
+        _context.Users.Add(user);
+        await _context.SaveChangesAsync();
+        return user;
     }
 
-    public void Dispose()
-    {
-        var exportsPath = Path.Combine(AppContext.BaseDirectory, "Backups", "Exports");
-        if (Directory.Exists(exportsPath))
-        {
-            Directory.Delete(exportsPath, recursive: true);
-        }
-    }
+    public void Dispose() => _context.Dispose();
 }

@@ -65,14 +65,20 @@ CleverBudget.Api/
 │   ├── RecurringTransactionsController.cs
 │   ├── ReportsController.cs
 │   └── TransactionsController.cs
-├── Program.cs
-├── appsettings*.json
-└── DataProtection-Keys/
+├── Configuration/            # Composição da aplicação, um módulo por assunto
+│   ├── DatabaseExtensions.cs        # EF Core + Npgsql, migrations no startup, papel Admin
+│   ├── SecurityExtensions.cs        # Identity, JWT, políticas, CORS, forwarded headers
+│   ├── RateLimitingExtensions.cs    # rate limiter nativo do ASP.NET Core
+│   ├── ApplicationServicesExtensions.cs  # serviços, integrações e workers
+│   └── ApiExtensions.cs             # controllers, versionamento, Swagger, health checks
+├── Program.cs                # ~70 linhas: só compõe os módulos acima
+└── appsettings*.json
 ```
 
 **Highlights:**
 - ASP.NET Core 9, Minimal Hosting Model.
-- Configuração de Swagger, JWT Bearer, Rate Limiting, Logging (Serilog) e CORS.
+- `Program.cs` só compõe os módulos de `Configuration/`. Cada assunto (banco, segurança, rate limit...) tem seu próprio arquivo.
+- Configuração tipada (`JwtOptions`, `AdminOptions`, `EmailOptions`...) com validação na inicialização: configuração obrigatória ausente impede a API de subir.
 - Responsável apenas por orquestrar requisições; regras de negócio vivem nas camadas inferiores.
 
 ---
@@ -107,7 +113,12 @@ CleverBudget.Core/
 ├── DTOs/                # Contratos usados na fronteira da aplicação
 ├── Entities/            # Modelos de domínio
 ├── Enums/               # Enumerações compartilhadas
-└── Interfaces/          # Interfaces consumidas pela API
+├── Interfaces/          # Interfaces consumidas pela API
+├── Exceptions/          # Exceções de regra de negócio (moeda não suportada, cotação indisponível...)
+├── Gamification/        # Catálogo de conquistas e níveis, cálculo de sequências
+├── Money/               # Códigos e símbolos de moeda (ISO 4217)
+├── Options/             # Configuração tipada (JwtOptions, AdminOptions, EmailOptions...)
+└── Scheduling/          # RecurrenceSchedule: regras de calendário das recorrências
 ```
 
 Interfaces como `ITransactionService`, `IGoalService` ou `IExportService` são implementadas na camada de infraestrutura.
@@ -120,27 +131,46 @@ Interfaces como `ITransactionService`, `IGoalService` ou `IExportService` são i
 
 ```
 CleverBudget.Infrastructure/
+├── Analytics/
+│   └── BudgetAnalytics.cs         # Métricas e recomendações de orçamento (funções puras)
+├── BackgroundJobs/                # Fila em memória + worker para tarefas curtas
+├── Backups/
+│   └── DatabaseSnapshot.cs        # Formato versionado dos backups (.json.gz)
 ├── Data/
-│   └── AppDbContext.cs            # DbContext baseado em IdentityDbContext
-├── Extensions/
-│   └── QueryableExtensions.cs     # Helpers de paginação
-├── Helpers/
-│   └── PdfHelper.cs               # Elementos visuais padrão para PDFs
+│   ├── AppDbContext.cs            # IdentityDbContext + Data Protection keys; datas sempre em UTC
+│   ├── DatabaseConnectionResolver.cs  # DATABASE_URL (Neon/Render) → connection string Npgsql
+│   └── DesignTimeDbContextFactory.cs  # Usado pelo `dotnet ef`
+├── Email/
+│   └── EmailTemplates.cs          # HTML dos e-mails, com escape de dados do usuário
+├── Extensions/                    # Helpers de paginação
+├── Helpers/                       # PDF e classificação de categorias
+├── Security/
+│   ├── JwtTokenService.cs         # Emissão dos tokens de acesso
+│   ├── RefreshTokenService.cs     # Sessões: rotação, detecção de reuso, revogação
+│   ├── IdentityErrorTranslator.cs # Mensagens do Identity em português
+│   └── TokenEncoding.cs           # Tokens dos links de e-mail em formato seguro para URL
 ├── Services/
-│   ├── AuthService.cs
+│   ├── AchievementService.cs      # Gamificação
+│   ├── AdminService.cs            # Painel admin (só agregados)
+│   ├── AuthService.cs             # Cadastro, login, sessão, confirmação, recuperação de senha
+│   ├── BackupService.cs / BackupSchedulerService.cs
+│   ├── CurrencyConverter.cs       # Conversão para a moeda principal
+│   ├── ExchangeRateService.cs     # Cotações (Frankfurter) com cache no banco
+│   ├── ForecastService.cs         # Previsão de gastos
 │   ├── BudgetAlertService.cs      # BackgroundService
 │   ├── BudgetService.cs
 │   ├── CategoryService.cs
 │   ├── CloudinaryImageUploadService.cs
-│   ├── EmailService.cs
-│   ├── ExportService.cs
+│   ├── EmailService.cs            # API REST do Brevo via HttpClient
+│   ├── ExportService.cs (+ .Csv.cs, .Pdf.cs)
+│   ├── FinancialInsightService.cs
 │   ├── GoalService.cs
-│   ├── RecurringTransactionGeneratorService.cs # BackgroundService
+│   ├── RecurringTransactionGeneratorService.cs # BackgroundService com recuperação de dias perdidos
 │   ├── RecurringTransactionService.cs
 │   ├── ReportService.cs
 │   ├── TransactionService.cs
 │   └── UserProfileService.cs
-└── Migrations/           # (gerado ao aplicar migrations via EF Core CLI)
+└── Migrations/                    # Migrations do PostgreSQL (base: InitialPostgres)
 ```
 
 > Não há camada de repositórios dedicada: os serviços usam diretamente o `AppDbContext` para consultar e persistir dados.
@@ -149,37 +179,17 @@ CleverBudget.Infrastructure/
 
 ### 5️⃣ **CleverBudget.Tests** (Testes)
 
-**Responsabilidade:** garantir que controllers e serviços respeitem os contratos definidos. A suíte cobre cenários principais de autenticação, transações, orçamentos, metas, relatórios, exportação, perfil e integrações externas simuladas.
+**Responsabilidade:** garantir que controllers e serviços respeitem os contratos definidos. São 492 testes, cobrindo autenticação, segurança, transações, orçamentos, metas, relatórios, exportação, backups, perfil e integrações externas simuladas.
 
 ```
 CleverBudget.Tests/
-├── Controllers/
-│   ├── AuthControllerTests.cs
-│   ├── BudgetsControllerTests.cs
-│   ├── CategoriesControllerTests.cs
-│   ├── ExportControllerTests.cs
-│   ├── GoalsControllerTests.cs
-│   ├── ProfileControllerTests.cs
-│   ├── RecurringTransactionsControllerTests.cs
-│   ├── ReportsControllerTests.cs
-│   └── TransactionsControllerTests.cs
-├── Services/
-│   ├── AuthServiceTests.cs
-│   ├── BudgetServiceTests.cs
-│   ├── CategoryServiceTests.cs
-│   ├── EmailServiceTests.cs
-│   ├── ExportServiceTests.cs
-│   ├── GoalServiceTests.cs
-│   ├── RecurringTransactionServiceTests.cs
-│   ├── ReportServiceTests.cs
-│   ├── TransactionServiceTests.cs
-│   └── UserProfileServiceTests.cs
+├── Controllers/       # Controllers isolados com serviços simulados (Moq)
+├── HealthChecks/
+├── Infrastructure/    # Resolver de connection string, tradução LINQ → SQL do PostgreSQL
+├── Integration/       # API completa em memória (WebApplicationFactory): auth, segurança, rate limit, Swagger
+├── Scheduling/        # Regras de recorrência (catch-up, fim de mês, ano bissexto)
+├── Services/          # Serviços com EF InMemory/SQLite e relógio fixo (FakeTimeProvider)
 └── Validators/
-     ├── CreateBudgetDtoValidatorTests.cs
-     ├── CreateCategoryDtoValidatorTests.cs
-     ├── CreateTransactionDtoValidatorTests.cs
-     ├── RegisterDtoValidatorTests.cs
-     └── UserProfileDtoValidatorTests.cs
 ```
 
 ## 🔄 Fluxo de Uma Requisição
@@ -208,15 +218,20 @@ CleverBudget.Tests/
 - **DTO Pattern** para controlar o que trafega pela API.
 - **Result Pattern** (`AuthResult`, `OperationResult<T>`) para mensagens ricas de erro.
 - **FluentValidation** para validar DTOs antes da execução de regras de negócio.
-- **BackgroundService** para rotinas recorrentes (transações recorrentes e alertas de orçamento).
+- **BackgroundService** para rotinas recorrentes (transações recorrentes, alertas de orçamento e backups).
+- **Fila em background** (`IBackgroundJobQueue`) para tarefas curtas fora da requisição, como o e-mail de boas-vindas. Cada tarefa roda num escopo de DI próprio.
+- **`TimeProvider`** injetado em todos os serviços que dependem da data atual, o que torna os testes determinísticos.
+- **Regras puras isoladas:** `RecurrenceSchedule` (calendário de recorrências) e `BudgetAnalytics` (métricas e recomendações de orçamento) não acessam banco e são testadas diretamente.
 
 ## 🔐 Considerações de Segurança
 
 - Autenticação baseada em JWT com ASP.NET Identity.
 - Políticas de senha configuradas via `IdentityOptions`.
-- `AspNetCoreRateLimit` para mitigar abuso de endpoints públicos.
-- Data Protection com persistência de chaves em disco (desenvolvimento) e proteção adicional em produção.
-- Upload de imagens com moderação automática (Cloudinary + AWS Rekognition).
+- Rate limiter nativo do ASP.NET Core (global e específico para autenticação), com IP real via `X-Forwarded-For`.
+- Bloqueio de conta após tentativas de login falhas.
+- Papel `Admin` para os endpoints de backup/restauração.
+- Chaves do Data Protection persistidas no PostgreSQL, porque o disco do Render Free é efêmero.
+- Upload de imagens com validação do tipo real do arquivo; moderação do Cloudinary opcional.
 
 ## � Diagrama de Dependências
 
@@ -236,7 +251,7 @@ CleverBudget.Core → sem dependências internas
 ## 🔮 Próximos Passos
 
 - Migrar orquestrações mais complexas para serviços na camada Application quando necessário.
-- Reduzir consultas N+1 em serviços de orçamento e metas com consultas agregadas.
+- Reduzir consultas N+1 em serviços de orçamento e metas com consultas agregadas (hoje são 2 consultas por orçamento listado).
 - Introduzir cache ou CQRS caso surja necessidade de escalabilidade.
 
 ## 📚 Documentos Relacionados

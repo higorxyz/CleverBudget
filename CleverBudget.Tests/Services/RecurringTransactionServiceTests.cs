@@ -1,3 +1,4 @@
+using CleverBudget.Tests.TestDoubles;
 using CleverBudget.Core.Common;
 using CleverBudget.Core.DTOs;
 using CleverBudget.Core.Entities;
@@ -23,7 +24,7 @@ public class RecurringTransactionServiceTests : IDisposable
             .Options;
         _context = new AppDbContext(options);
 
-        _service = new RecurringTransactionService(_context);
+        _service = new RecurringTransactionService(_context, TimeProvider.System, new CurrencyConverter(new FakeExchangeRateService()));
 
         _testUserId = Guid.NewGuid().ToString();
         _testCategory = new Category

@@ -1,5 +1,6 @@
 using CleverBudget.Core.Entities;
-using CleverBudget.Core.Enums;
+using CleverBudget.Core.Exceptions;
+using CleverBudget.Core.Scheduling;
 using CleverBudget.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,19 +10,23 @@ using Microsoft.Extensions.Logging;
 namespace CleverBudget.Infrastructure.Services;
 
 /// <summary>
-/// Background Service que gera transações recorrentes automaticamente
+/// Gera as transações recorrentes. Roda ao iniciar e a cada hora; como recupera as datas
+/// perdidas desde a última geração, funciona mesmo em hospedagens que "dormem" (ex.: Render Free).
 /// </summary>
 public class RecurringTransactionGeneratorService : BackgroundService
 {
-    private readonly IServiceProvider _serviceProvider;
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger<RecurringTransactionGeneratorService> _logger;
-    private readonly TimeSpan _interval = TimeSpan.FromHours(1); // Verifica a cada hora
+    private readonly TimeSpan _interval = TimeSpan.FromHours(1);
 
     public RecurringTransactionGeneratorService(
-        IServiceProvider serviceProvider,
+        IServiceScopeFactory scopeFactory,
+        TimeProvider timeProvider,
         ILogger<RecurringTransactionGeneratorService> logger)
     {
-        _serviceProvider = serviceProvider;
+        _scopeFactory = scopeFactory;
+        _timeProvider = timeProvider;
         _logger = logger;
     }
 
@@ -29,126 +34,102 @@ public class RecurringTransactionGeneratorService : BackgroundService
     {
         _logger.LogInformation("🔄 Serviço de transações recorrentes iniciado");
 
-        // Aguardar 10 segundos antes da primeira execução (evitar corrida no startup)
-        await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
+        // Evita competir com as migrations no startup.
+        await Task.Delay(TimeSpan.FromSeconds(10), _timeProvider, stoppingToken);
 
         while (!stoppingToken.IsCancellationRequested)
         {
+            var delay = _interval;
             try
             {
-                await GenerateRecurringTransactionsAsync();
-                await Task.Delay(_interval, stoppingToken);
+                await GenerateDueTransactionsAsync(stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "❌ Erro ao gerar transações recorrentes");
-                await Task.Delay(TimeSpan.FromMinutes(5), stoppingToken); // Retry em 5 min
+                delay = TimeSpan.FromMinutes(5);
             }
-        }
 
-        _logger.LogInformation("🛑 RecurringTransactionGenerator finalizado");
+            await Task.Delay(delay, _timeProvider, stoppingToken);
+        }
     }
 
-    private async Task GenerateRecurringTransactionsAsync()
+    /// <summary>Gera todas as ocorrências pendentes até hoje. Retorna quantas transações foram criadas.</summary>
+    public async Task<int> GenerateDueTransactionsAsync(CancellationToken cancellationToken = default)
     {
-        using var scope = _serviceProvider.CreateScope();
+        await using var scope = _scopeFactory.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var converter = scope.ServiceProvider.GetRequiredService<CurrencyConverter>();
 
-        var today = DateTime.UtcNow.Date;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var today = now.Date;
 
-        var recurringTransactions = await context.RecurringTransactions
-            .Include(r => r.Category)
-            .Where(r => r.IsActive &&
-                       r.StartDate <= today &&
-                       (r.EndDate == null || r.EndDate >= today))
-            .ToListAsync();
+        var candidates = await context.RecurringTransactions
+            .Include(r => r.User)
+            .Where(r => r.IsActive
+                && r.StartDate <= today
+                && (r.LastGeneratedDate == null || r.LastGeneratedDate < today))
+            .ToListAsync(cancellationToken);
 
-        if (!recurringTransactions.Any())
+        var generated = 0;
+
+        foreach (var recurring in candidates)
         {
-            _logger.LogDebug("ℹ️ Nenhuma transação recorrente ativa encontrada");
-            return;
-        }
-
-        int generatedCount = 0;
-        int skippedCount = 0;
-
-        foreach (var recurring in recurringTransactions)
-        {
-            if (ShouldGenerateTransaction(recurring, today))
+            var pending = RecurrenceSchedule.GetPendingOccurrences(recurring, today);
+            if (pending.Count == 0)
             {
-                var transaction = new Transaction
+                continue;
+            }
+
+            foreach (var date in pending)
+            {
+                ConvertedAmount converted;
+                try
+                {
+                    // Recorrências em moeda estrangeira usam a cotação do dia de cada ocorrência.
+                    converted = await converter.ConvertAsync(
+                        recurring.User.BaseCurrency,
+                        recurring.Currency,
+                        recurring.OriginalAmount > 0 ? recurring.OriginalAmount : recurring.Amount,
+                        date,
+                        cancellationToken: cancellationToken);
+                }
+                catch (Exception ex) when (ex is ExchangeRateUnavailableException or UnsupportedCurrencyException)
+                {
+                    // Para nesta data; a próxima rodada retoma daqui, sem perder ocorrências.
+                    _logger.LogWarning(ex, "Cotação indisponível; recorrência {RecurringId} retomará na próxima execução.", recurring.Id);
+                    break;
+                }
+
+                context.Transactions.Add(new Transaction
                 {
                     UserId = recurring.UserId,
                     CategoryId = recurring.CategoryId,
-                    Amount = recurring.Amount,
+                    Amount = converted.BaseAmount,
+                    Currency = converted.Currency,
+                    OriginalAmount = converted.OriginalAmount,
+                    ExchangeRate = converted.ExchangeRate,
                     Type = recurring.Type,
-                    Description = $"{recurring.Description}",
-                    Date = today,
-                    CreatedAt = DateTime.UtcNow
-                };
+                    Description = recurring.Description,
+                    Date = date,
+                    CreatedAt = now
+                });
 
-                context.Transactions.Add(transaction);
-                recurring.LastGeneratedDate = today;
-                generatedCount++;
-
-                _logger.LogInformation(
-                    "✅ Transação recorrente gerada: {Description} | Valor: R$ {Amount} | Tipo: {Type}",
-                    recurring.Description,
-                    recurring.Amount,
-                    recurring.Type == TransactionType.Income ? "Receita" : "Despesa"
-                );
-            }
-            else
-            {
-                skippedCount++;
+                recurring.LastGeneratedDate = date;
+                generated++;
             }
         }
 
-        if (generatedCount > 0)
+        if (generated > 0)
         {
-            await context.SaveChangesAsync();
-            _logger.LogInformation(
-                "✅ {GeneratedCount} transações recorrentes geradas com sucesso ({SkippedCount} ignoradas)",
-                generatedCount,
-                skippedCount
-            );
+            await context.SaveChangesAsync(cancellationToken);
+            _logger.LogInformation("✅ {Count} transação(ões) recorrente(s) gerada(s)", generated);
         }
-        else
-        {
-            _logger.LogDebug("ℹ️ Nenhuma transação recorrente a ser gerada hoje");
-        }
-    }
 
-    private bool ShouldGenerateTransaction(RecurringTransaction recurring, DateTime today)
-    {
-        // Se já gerou hoje, não gera novamente
-        if (recurring.LastGeneratedDate?.Date == today)
-            return false;
-
-        // Se está antes da data de início, não gera
-        if (today < recurring.StartDate.Date)
-            return false;
-
-        // Se passou da data de término, não gera
-        if (recurring.EndDate.HasValue && today > recurring.EndDate.Value.Date)
-            return false;
-
-        return recurring.Frequency switch
-        {
-            RecurrenceFrequency.Daily => true,
-
-            RecurrenceFrequency.Weekly =>
-                recurring.DayOfWeek.HasValue && today.DayOfWeek == recurring.DayOfWeek.Value,
-
-            RecurrenceFrequency.Monthly =>
-                recurring.DayOfMonth.HasValue &&
-                today.Day == Math.Min(recurring.DayOfMonth.Value, DateTime.DaysInMonth(today.Year, today.Month)),
-
-            RecurrenceFrequency.Yearly =>
-                recurring.StartDate.Month == today.Month &&
-                recurring.StartDate.Day == today.Day,
-
-            _ => false
-        };
+        return generated;
     }
 }

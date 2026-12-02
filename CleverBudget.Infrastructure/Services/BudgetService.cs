@@ -3,6 +3,7 @@ using CleverBudget.Core.DTOs;
 using CleverBudget.Core.Entities;
 using CleverBudget.Core.Enums;
 using CleverBudget.Core.Interfaces;
+using CleverBudget.Infrastructure.Analytics;
 using CleverBudget.Infrastructure.Data;
 using CleverBudget.Infrastructure.Extensions;
 using CleverBudget.Infrastructure.Notifications;
@@ -17,17 +18,15 @@ public class BudgetService : IBudgetService
 {
     private readonly AppDbContext _context;
     private readonly IRealtimeNotifier _realtimeNotifier;
+    private readonly TimeProvider _timeProvider;
     private static readonly CultureInfo PtCulture = CultureInfo.GetCultureInfo("pt-BR");
+    private const int HistoricalMonths = 3;
 
-    public BudgetService(AppDbContext context)
-        : this(context, NullRealtimeNotifier.Instance)
-    {
-    }
-
-    public BudgetService(AppDbContext context, IRealtimeNotifier realtimeNotifier)
+    public BudgetService(AppDbContext context, IRealtimeNotifier realtimeNotifier, TimeProvider timeProvider)
     {
         _context = context;
-        _realtimeNotifier = realtimeNotifier ?? NullRealtimeNotifier.Instance;
+        _realtimeNotifier = realtimeNotifier;
+        _timeProvider = timeProvider;
     }
 
     public async Task<IEnumerable<BudgetResponseDto>> GetAllAsync(string userId, int? year = null, int? month = null)
@@ -48,13 +47,7 @@ public class BudgetService : IBudgetService
             .ThenBy(b => b.Category.Name)
             .ToListAsync();
 
-        var result = new List<BudgetResponseDto>();
-        foreach (var budget in budgets)
-        {
-            result.Add(await MapToDtoAsync(budget, userId));
-        }
-
-        return result;
+        return await MapToDtosAsync(budgets, userId);
     }
 
     public async Task<PagedResult<BudgetResponseDto>> GetPagedAsync(
@@ -81,11 +74,7 @@ public class BudgetService : IBudgetService
             .Take(paginationParams.PageSize)
             .ToListAsync();
 
-        var dtos = new List<BudgetResponseDto>();
-        foreach (var budget in items)
-        {
-            dtos.Add(await MapToDtoAsync(budget, userId));
-        }
+        var dtos = await MapToDtosAsync(items, userId);
 
         return new PagedResult<BudgetResponseDto>(
             dtos,
@@ -151,7 +140,7 @@ public class BudgetService : IBudgetService
             AlertAt50Percent = dto.AlertAt50Percent,
             AlertAt80Percent = dto.AlertAt80Percent,
             AlertAt100Percent = dto.AlertAt100Percent,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = _timeProvider.GetUtcNow().UtcDateTime
         };
 
         _context.Budgets.Add(budget);
@@ -220,7 +209,7 @@ public class BudgetService : IBudgetService
 
     public async Task<IEnumerable<BudgetResponseDto>> GetCurrentMonthBudgetsAsync(string userId)
     {
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         return await GetAllAsync(userId, now.Year, now.Month);
     }
 
@@ -249,7 +238,7 @@ public class BudgetService : IBudgetService
     {
         var boundedMonths = Math.Clamp(months, 1, 24);
 
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         var currentPeriodStart = new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc);
         var startPeriod = currentPeriodStart.AddMonths(-(boundedMonths - 1));
         var endPeriod = currentPeriodStart.AddMonths(1).AddTicks(-1);
@@ -332,7 +321,7 @@ public class BudgetService : IBudgetService
 
     public async Task<BudgetOverviewDto> GetOverviewAsync(string userId, int? year = null, int? month = null)
     {
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         var targetYear = year ?? now.Year;
         var targetMonth = month ?? now.Month;
 
@@ -354,14 +343,10 @@ public class BudgetService : IBudgetService
             };
         }
 
-        var responses = new List<BudgetResponseDto>(budgets.Count);
-        foreach (var budget in budgets)
-        {
-            responses.Add(await MapToDtoAsync(budget, userId));
-        }
+        var responses = await MapToDtosAsync(budgets, userId);
 
         var snapshots = responses
-            .Select(BuildCategorySnapshot)
+            .Select(BudgetAnalytics.BuildCategorySnapshot)
             .ToList();
 
         var totalBudget = snapshots.Sum(x => x.Amount);
@@ -400,20 +385,94 @@ public class BudgetService : IBudgetService
             Categories = snapshots,
             AtRisk = atRisk,
             Comfortable = comfortable,
-            Recommendation = BuildOverviewRecommendation(atRisk, comfortable, suggestedReallocation, targetMonth, targetYear)
+            Recommendation = BudgetAnalytics.BuildOverviewRecommendation(atRisk, comfortable, suggestedReallocation, targetMonth, targetYear)
         };
     }
 
-    private async Task<BudgetResponseDto> MapToDtoAsync(Budget budget, string userId)
+    private async Task<BudgetResponseDto> MapToDtoAsync(Budget budget, string userId) =>
+        (await MapToDtosAsync([budget], userId))[0];
+
+    /// <summary>
+    /// Calcula as métricas de vários orçamentos com uma única consulta agregada
+    /// (gasto por categoria × mês), em vez de duas consultas por orçamento.
+    /// </summary>
+    private async Task<List<BudgetResponseDto>> MapToDtosAsync(IReadOnlyList<Budget> budgets, string userId)
     {
-        var metrics = await CalculateMetricsAsync(budget, userId);
+        if (budgets.Count == 0)
+        {
+            return new List<BudgetResponseDto>();
+        }
+
+        var categoryIds = budgets.Select(b => b.CategoryId).Distinct().ToList();
+        var periodStarts = budgets.Select(b => new DateTime(b.Year, b.Month, 1, 0, 0, 0, DateTimeKind.Utc)).ToList();
+        var rangeStart = periodStarts.Min().AddMonths(-HistoricalMonths);
+        var rangeEnd = periodStarts.Max().AddMonths(1);
+
+        var monthlyTotals = await _context.Transactions
+            .Where(t =>
+                t.UserId == userId &&
+                t.Type == TransactionType.Expense &&
+                categoryIds.Contains(t.CategoryId) &&
+                t.Date >= rangeStart &&
+                t.Date < rangeEnd)
+            .GroupBy(t => new { t.CategoryId, t.Date.Year, t.Date.Month })
+            .Select(g => new MonthlyCategoryTotal(
+                g.Key.CategoryId,
+                g.Key.Year,
+                g.Key.Month,
+                g.Sum(x => x.Amount),
+                g.Count(),
+                g.Max(x => x.Date)))
+            .ToListAsync();
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        return budgets
+            .Select(budget => BuildDto(budget, ComputeMetrics(budget, monthlyTotals, now)))
+            .ToList();
+    }
+
+    private static BudgetMetrics ComputeMetrics(Budget budget, IReadOnlyCollection<MonthlyCategoryTotal> monthlyTotals, DateTime now)
+    {
+        var periodStart = new DateTime(budget.Year, budget.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+        var historicalStart = periodStart.AddMonths(-HistoricalMonths);
+
+        var current = monthlyTotals.FirstOrDefault(m =>
+            m.CategoryId == budget.CategoryId && m.Year == budget.Year && m.Month == budget.Month);
+
+        var historical = monthlyTotals
+            .Where(m => m.CategoryId == budget.CategoryId)
+            .Where(m =>
+            {
+                var month = new DateTime(m.Year, m.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+                return month >= historicalStart && month < periodStart;
+            })
+            .Select(m => m.Total)
+            .ToList();
+
+        var historicalAverage = historical.Count > 0 ? Math.Round(historical.Average(), 2) : 0m;
+
+        return BudgetAnalytics.ComputeMetrics(
+            budget.Amount,
+            budget.Year,
+            budget.Month,
+            now,
+            current?.Total ?? 0m,
+            current?.Count ?? 0,
+            current?.LastDate,
+            historicalAverage);
+    }
+
+    private sealed record MonthlyCategoryTotal(int CategoryId, int Year, int Month, decimal Total, int Count, DateTime LastDate);
+
+    private static BudgetResponseDto BuildDto(Budget budget, BudgetMetrics metrics)
+    {
 
         var spent = metrics.Spent;
         var remaining = budget.Amount - spent;
         var percentageUsed = budget.Amount > 0 ? (spent / budget.Amount) * 100 : 0;
 
-        var status = DetermineStatus(percentageUsed);
-        var recommendation = BuildRecommendation(
+        var status = BudgetAnalytics.DetermineStatus(percentageUsed);
+        var recommendation = BudgetAnalytics.BuildRecommendation(
             status,
             budget.Amount,
             metrics.ProjectedVariance,
@@ -424,7 +483,7 @@ public class BudgetService : IBudgetService
             metrics.TransactionsCount,
             metrics.BurnRateVariance);
 
-    var monthName = PtCulture.DateTimeFormat.GetMonthName(budget.Month);
+        var monthName = PtCulture.DateTimeFormat.GetMonthName(budget.Month);
 
         return new BudgetResponseDto
         {
@@ -464,297 +523,10 @@ public class BudgetService : IBudgetService
         };
     }
 
-    private async Task<BudgetMetrics> CalculateMetricsAsync(Budget budget, string userId)
-    {
-        var periodStart = new DateTime(budget.Year, budget.Month, 1, 0, 0, 0, DateTimeKind.Utc);
-        var periodEnd = periodStart.AddMonths(1).AddTicks(-1);
-
-        var today = DateTime.UtcNow;
-        var currentDate = today < periodStart ? periodStart : today;
-        if (currentDate > periodEnd)
-        {
-            currentDate = periodEnd;
-        }
-
-        var totalDays = DateTime.DaysInMonth(budget.Year, budget.Month);
-        var rawDaysElapsed = (currentDate - periodStart).TotalDays + 1;
-        var daysElapsed = Math.Clamp((int)Math.Floor(rawDaysElapsed <= 0 ? 1 : rawDaysElapsed), 1, totalDays);
-        var daysRemaining = Math.Max(0, totalDays - daysElapsed);
-
-        var currentStats = await _context.Transactions
-            .Where(t =>
-                t.UserId == userId &&
-                t.CategoryId == budget.CategoryId &&
-                t.Type == TransactionType.Expense &&
-                t.Date >= periodStart &&
-                t.Date <= periodEnd)
-            .GroupBy(t => 1)
-            .Select(g => new
-            {
-                Spent = g.Sum(x => x.Amount),
-                Count = g.Count(),
-                LastDate = g.Max(x => x.Date)
-            })
-            .FirstOrDefaultAsync();
-
-        var spent = currentStats?.Spent ?? 0m;
-        var transactionsCount = currentStats?.Count ?? 0;
-        var lastTransaction = currentStats?.LastDate;
-
-        var historicalStart = periodStart.AddMonths(-3);
-        var historicalTotals = await _context.Transactions
-            .Where(t =>
-                t.UserId == userId &&
-                t.CategoryId == budget.CategoryId &&
-                t.Type == TransactionType.Expense &&
-                t.Date >= historicalStart &&
-                t.Date < periodStart)
-            .GroupBy(t => new { t.Date.Year, t.Date.Month })
-            .Select(g => g.Sum(x => x.Amount))
-            .ToListAsync();
-
-        var historicalAverage = historicalTotals.Count > 0
-            ? Math.Round(historicalTotals.Average(), 2)
-            : 0m;
-
-        var totalDaysDecimal = totalDays > 0 ? (decimal)totalDays : 1m;
-        var daysElapsedDecimal = daysElapsed > 0 ? (decimal)daysElapsed : 1m;
-
-        var dailyBudget = Math.Round(totalDays > 0 ? budget.Amount / totalDaysDecimal : 0m, 2);
-        var burnRate = Math.Round(spent / daysElapsedDecimal, 2);
-        var burnRateVariance = Math.Round(burnRate - dailyBudget, 2);
-
-        var projectedSpend = Math.Round(burnRate * totalDaysDecimal, 2);
-
-        var suggestedBudget = CalculateSuggestedBudget(
-            budget.Amount,
-            projectedSpend,
-            historicalAverage);
-
-        var budgetVariance = Math.Round(budget.Amount - historicalAverage, 2);
-        var projectedVariance = Math.Round(projectedSpend - budget.Amount, 2);
-
-        return new BudgetMetrics(
-            spent,
-            transactionsCount,
-            lastTransaction,
-            historicalAverage,
-            projectedSpend,
-            suggestedBudget,
-            dailyBudget,
-            burnRate,
-            burnRateVariance,
-            daysElapsed,
-            daysRemaining,
-            budgetVariance,
-            projectedVariance);
-    }
-
-    private static string DetermineStatus(decimal percentageUsed)
-    {
-        if (percentageUsed >= 100)
-            return "Excedido";
-        if (percentageUsed >= 80)
-            return "Crítico";
-        if (percentageUsed >= 50)
-            return "Alerta";
-
-        return "Normal";
-    }
-
-    private static decimal CalculateSuggestedBudget(decimal amount, decimal projectedSpend, decimal historicalAverage)
-    {
-        var suggested = amount;
-
-        if (projectedSpend > amount && projectedSpend > 0)
-        {
-            suggested = projectedSpend * 1.05m;
-        }
-        else if (historicalAverage > amount)
-        {
-            suggested = historicalAverage * 1.1m;
-        }
-        else if (historicalAverage > 0 && amount > historicalAverage * 1.3m)
-        {
-            suggested = Math.Max(historicalAverage * 1.15m, amount * 0.9m);
-        }
-
-        return Math.Round(Math.Max(0, suggested), 2);
-    }
-
-    private static string BuildRecommendation(
-        string status,
-        decimal budgetAmount,
-        decimal projectedVariance,
-        decimal budgetVariance,
-        decimal historicalAverage,
-        decimal suggestedBudget,
-        int daysRemaining,
-        int transactionsCount,
-        decimal burnRateVariance)
-    {
-        if (status == "Excedido")
-        {
-            return "Você ultrapassou o orçamento desta categoria. Realocar gastos ou aportar recursos extras evita impacto no saldo do mês.";
-        }
-
-        var projectedThreshold = Math.Max(50m, budgetAmount * 0.1m);
-        if (projectedVariance > projectedThreshold)
-        {
-            return "O ritmo atual indica estouro do orçamento. Reduza gastos discricionários ou aumente o limite para absorver despesas essenciais.";
-        }
-
-        if (status == "Crítico")
-        {
-            return daysRemaining > 0
-                ? "Você está muito próximo do limite com dias restantes no mês. Controle despesas futuras e priorize itens indispensáveis."
-                : "Encerramento do período acima do planejado. Considere ajustar metas ou reforçar a reserva para o próximo mês.";
-        }
-
-        if (status == "Alerta")
-        {
-            if (burnRateVariance > 0)
-            {
-                return "O gasto diário está acima do ideal. Replaneje compras e monitore as próximas transações.";
-            }
-
-            return "Você está entrando na zona de atenção. Acompanhe de perto as despesas para não alcançar níveis críticos.";
-        }
-
-        if (historicalAverage > 0 && budgetVariance < -(historicalAverage * 0.1m))
-        {
-            return "O orçamento está abaixo do seu histórico. Avalie aumentar o limite ou redistribuir recursos de outras categorias.";
-        }
-
-        if (historicalAverage > 0 && budgetVariance > historicalAverage * 0.3m && transactionsCount > 0)
-        {
-            return "Há margem sobrando nesta categoria. Realoque parte do valor para outras metas ou para sua reserva.";
-        }
-
-        var reductionThreshold = Math.Max(20m, budgetAmount * 0.05m);
-        if (suggestedBudget < budgetAmount && budgetAmount - suggestedBudget >= reductionThreshold)
-        {
-            return "Você está confortável nesta categoria. Considere reduzir um pouco o orçamento para fortalecer outras prioridades.";
-        }
-
-        return "Você está dentro do planejado. Continue acompanhando para manter o desempenho atual.";
-    }
-
     private async Task PublishOverviewAsync(string userId, int year, int month)
     {
         var overview = await GetOverviewAsync(userId, year, month);
         await _realtimeNotifier.NotifyBudgetOverviewUpdatedAsync(userId, overview);
-    }
-
-    private sealed class BudgetMetrics
-    {
-        public BudgetMetrics(
-            decimal spent,
-            int transactionsCount,
-            DateTime? lastTransactionDate,
-            decimal historicalAverage,
-            decimal projectedSpend,
-            decimal suggestedBudget,
-            decimal dailyBudget,
-            decimal burnRate,
-            decimal burnRateVariance,
-            int daysElapsed,
-            int daysRemaining,
-            decimal budgetVariance,
-            decimal projectedVariance)
-        {
-            Spent = spent;
-            TransactionsCount = transactionsCount;
-            LastTransactionDate = lastTransactionDate;
-            HistoricalAverage = historicalAverage;
-            ProjectedSpend = projectedSpend;
-            SuggestedBudget = suggestedBudget;
-            DailyBudget = dailyBudget;
-            BurnRate = burnRate;
-            BurnRateVariance = burnRateVariance;
-            DaysElapsed = daysElapsed;
-            DaysRemaining = daysRemaining;
-            BudgetVariance = budgetVariance;
-            ProjectedVariance = projectedVariance;
-        }
-
-        public decimal Spent { get; }
-        public int TransactionsCount { get; }
-        public DateTime? LastTransactionDate { get; }
-        public decimal HistoricalAverage { get; }
-        public decimal ProjectedSpend { get; }
-        public decimal SuggestedBudget { get; }
-        public decimal DailyBudget { get; }
-        public decimal BurnRate { get; }
-        public decimal BurnRateVariance { get; }
-        public int DaysElapsed { get; }
-        public int DaysRemaining { get; }
-        public decimal BudgetVariance { get; }
-        public decimal ProjectedVariance { get; }
-    }
-
-    private static BudgetCategorySnapshotDto BuildCategorySnapshot(BudgetResponseDto dto)
-    {
-        var projectionSlack = dto.ProjectedVariance < 0 ? Math.Abs(dto.ProjectedVariance) : 0m;
-        var suggestionSlack = dto.SuggestedBudget < dto.Amount ? dto.Amount - dto.SuggestedBudget : 0m;
-        var baseSlack = Math.Max(projectionSlack, suggestionSlack);
-        var available = dto.Remaining > 0 ? dto.Remaining : 0m;
-        var cappedSlack = Math.Min(dto.Amount * 0.4m, Math.Min(available, baseSlack));
-        var potentialReallocation = dto.Status is "Crítico" or "Excedido"
-            ? 0m
-            : Math.Round(Math.Max(0m, cappedSlack), 2);
-
-        return new BudgetCategorySnapshotDto
-        {
-            BudgetId = dto.Id,
-            CategoryId = dto.CategoryId,
-            CategoryName = dto.CategoryName,
-            CategoryIcon = dto.CategoryIcon,
-            CategoryColor = dto.CategoryColor,
-            Amount = dto.Amount,
-            Spent = dto.Spent,
-            Remaining = dto.Remaining,
-            PercentageUsed = dto.PercentageUsed,
-            Status = dto.Status,
-            ProjectedSpend = dto.ProjectedSpend,
-            ProjectedVariance = dto.ProjectedVariance,
-            SuggestedBudget = dto.SuggestedBudget,
-            BudgetVariance = dto.BudgetVariance,
-            PotentialReallocation = potentialReallocation,
-            DailyBudget = dto.DailyBudget,
-            BurnRate = dto.BurnRate,
-            BurnRateVariance = dto.BurnRateVariance,
-            TransactionsCount = dto.TransactionsCount,
-            LastTransactionDate = dto.LastTransactionDate,
-            Recommendation = dto.Recommendation
-        };
-    }
-
-    private static string BuildOverviewRecommendation(
-        IReadOnlyCollection<BudgetCategorySnapshotDto> atRisk,
-        IReadOnlyCollection<BudgetCategorySnapshotDto> comfortable,
-        decimal suggestedReallocation,
-        int month,
-        int year)
-    {
-        var monthName = PtCulture.DateTimeFormat.GetMonthName(month);
-
-        if (atRisk.Count > 0)
-        {
-            var highlight = atRisk.First();
-            var projectedText = highlight.ProjectedVariance > 0
-                ? $" com excedente projetado de {highlight.ProjectedVariance.ToString("C", PtCulture)}"
-                : string.Empty;
-
-            return $"Há {atRisk.Count} categorias em risco em {monthName}/{year}. Priorize ajustes em {highlight.CategoryName}{projectedText}.";
-        }
-
-        if (comfortable.Count > 0 && suggestedReallocation > 0)
-        {
-            return $"Você pode realocar até {suggestedReallocation.ToString("C", PtCulture)} de categorias confortáveis para reforçar outras prioridades.";
-        }
-
-        return $"Os orçamentos de {monthName}/{year} estão sob controle. Continue monitorando para manter o desempenho.";
     }
 
     private IQueryable<Budget> ApplySorting(

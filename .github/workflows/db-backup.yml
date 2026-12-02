@@ -1,0 +1,61 @@
+name: Backup do banco (Neon)
+
+# Backup gratuito e fora da hospedagem: pg_dump semanal do Neon, criptografado com AES-256
+# e guardado como artefato do GitHub por 30 dias.
+#
+# Para ativar, crie em Settings → Secrets and variables → Actions:
+#   NEON_DATABASE_URL  → connection string do Neon (postgresql://...)
+#   BACKUP_PASSPHRASE  → senha longa usada para criptografar (guarde-a fora do GitHub!)
+#
+# Restaurar:
+#   gpg --decrypt cleverbudget-AAAAMMDD.dump.gpg > cleverbudget.dump
+#   pg_restore --no-owner --no-privileges -d "$DATABASE_URL" cleverbudget.dump
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # segundas, 03:00 (horário de Brasília)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+      BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+    steps:
+      - name: Verificar configuração
+        id: check
+        run: |
+          if [ -z "$NEON_DATABASE_URL" ] || [ -z "$BACKUP_PASSPHRASE" ]; then
+            echo "Secrets NEON_DATABASE_URL/BACKUP_PASSPHRASE não configurados; backup ignorado."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Gerar dump criptografado
+        if: steps.check.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          file="cleverbudget-$(date -u +%Y%m%d).dump"
+          # Cliente do PostgreSQL 17 via Docker: pg_dump precisa ser >= versão do servidor.
+          docker run --rm -e PGURL="$NEON_DATABASE_URL" postgres:17-alpine \
+            sh -c 'pg_dump --format=custom --no-owner --no-privileges "$PGURL"' > "$file"
+          test -s "$file"
+          gpg --batch --yes --pinentry-mode loopback --symmetric --cipher-algo AES256 \
+            --passphrase "$BACKUP_PASSPHRASE" --output "$file.gpg" "$file"
+          rm -f "$file"
+          echo "BACKUP_FILE=$file.gpg" >> "$GITHUB_ENV"
+
+      - name: Guardar artefato
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BACKUP_FILE }}
+          path: ${{ env.BACKUP_FILE }}
+          retention-days: 30
+          if-no-files-found: error
