@@ -56,6 +56,16 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      # dry-run/migrate precisam da API nova (migration InitialPostgres + script). Rodar a partir da
+      # main antiga aplicaria as migrations antigas no Neon e criaria um schema quebrado.
+      - name: Conferir versão do código
+        if: inputs.mode != 'backup'
+        run: |
+          if ! ls CleverBudget.Infrastructure/Migrations/*_InitialPostgres.cs >/dev/null 2>&1 || [ ! -f scripts/migrate-railway-to-neon.sh ]; then
+            echo "::error::Esta branch não tem a API nova. Em 'Use workflow from', escolha refactor/render-neon-restructure."
+            exit 1
+          fi
+
       # O backup completo roda em todos os modos: nada é tocado no Railway, só lido.
       - name: Backup completo do Railway (criptografado)
         run: |
