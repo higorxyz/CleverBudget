@@ -34,7 +34,8 @@ jobs:
 
       - run: dotnet restore CleverBudget.sln
       - run: dotnet build CleverBudget.sln --no-restore -c Release
-      - run: dotnet test CleverBudget.sln --no-build -c Release --logger "trx;LogFileName=results.trx"
+      # O logger do GitHub transforma cada teste que falhar numa anotação visível no resumo da execução.
+      - run: dotnet test CleverBudget.sln --no-build -c Release --logger GitHubActions --logger "trx;LogFileName=results.trx"
 
       - name: Publicar resultados dos testes
         if: failure()
