@@ -262,21 +262,22 @@ public class ExportController : ControllerBase
         };
     }
 
+    // No Linux (ICU), GetCultureInfo aceita qualquer nome bem formado e cria uma cultura fictícia
+    // em vez de lançar exceção; por isso o idioma é conferido contra as culturas conhecidas.
+    private static readonly Lazy<HashSet<string>> KnownCultures = new(() =>
+        CultureInfo.GetCultures(CultureTypes.SpecificCultures | CultureTypes.NeutralCultures)
+            .Select(c => c.Name)
+            .Where(name => !string.IsNullOrEmpty(name))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase));
+
     private static CultureInfo ResolveCulture(string? locale)
     {
-        if (string.IsNullOrWhiteSpace(locale))
+        if (string.IsNullOrWhiteSpace(locale) || !KnownCultures.Value.Contains(locale.Trim()))
         {
             return CultureInfo.GetCultureInfo("pt-BR");
         }
 
-        try
-        {
-            return CultureInfo.GetCultureInfo(locale);
-        }
-        catch (CultureNotFoundException)
-        {
-            return CultureInfo.GetCultureInfo("pt-BR");
-        }
+        return CultureInfo.GetCultureInfo(locale.Trim());
     }
 
     private static ExportVariant ResolveVariant(string? variant)
