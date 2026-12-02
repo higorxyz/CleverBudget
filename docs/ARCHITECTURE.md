@@ -134,7 +134,7 @@ CleverBudget.Infrastructure/
 ├── Analytics/
 │   └── BudgetAnalytics.cs         # Métricas e recomendações de orçamento (funções puras)
 ├── BackgroundJobs/                # Fila em memória + worker para tarefas curtas
-├── Backups/
+├── Snapshots/
 │   └── DatabaseSnapshot.cs        # Formato versionado dos backups (.json.gz)
 ├── Data/
 │   ├── AppDbContext.cs            # IdentityDbContext + Data Protection keys; datas sempre em UTC

@@ -9,7 +9,7 @@ using CleverBudget.Core.Enums;
 using CleverBudget.Core.Interfaces;
 using CleverBudget.Core.Money;
 using CleverBudget.Core.Options;
-using CleverBudget.Infrastructure.Backups;
+using CleverBudget.Infrastructure.Snapshots;
 using CleverBudget.Infrastructure.Data;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
